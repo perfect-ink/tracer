@@ -1,0 +1,304 @@
+import AppKit
+import SwiftUI
+import VoltaNative
+
+/// The traced notes on a piano roll, Melodyne style.
+///
+/// - Drag a note to move it in time and pitch (snaps to semitones; hold
+///   Option for fine pitch). Dragging a selected note moves the whole selection.
+/// - Drag a note's left or right edge to stretch it.
+/// - Click to select, Shift-click to add to the selection, drag on empty
+///   space to select with a box. Double-click a note to split it there.
+/// - Delete removes the selected notes; Command-A selects all.
+///
+/// Each note shows the sung pitch curve as it will play back.
+struct PianoRollView: View {
+    @ObservedObject var editor: TracerEditor
+    @Binding var pointsPerSecond: CGFloat
+
+    @Environment(\.voltaAccent) private var accent
+    @Environment(\.voltaPalette) private var palette
+
+    @State private var drag: DragState?
+    @State private var marquee: CGRect?
+    @State private var hoverHandle: PianoRollLayout.Handle?
+    @FocusState private var focused: Bool
+
+    private struct DragState {
+        let handle: PianoRollLayout.Handle
+        let origin: [UUID: TracedNote]
+    }
+
+    private var layout: PianoRollLayout { PianoRollLayout(pointsPerSecond: pointsPerSecond) }
+
+    private var contentSize: CGSize {
+        let lastNote = editor.notes.map(\.end).max() ?? 0
+        let lastRegion = (editor.regions.map(\.end) + [editor.liveRegion?.end ?? 0]).max() ?? 0
+        return CGSize(width: layout.contentWidth(lastTime: max(lastNote, lastRegion)),
+                      height: PianoRollLayout.contentHeight)
+    }
+
+    /// Opens the roll on the notes' pitch range (or around C4).
+    private var initialAnchor: UnitPoint {
+        let range = editor.notes.pitchRange
+        let middle = Double(range.lowerBound + range.upperBound) / 2
+        let y = layout.y(middle) / PianoRollLayout.contentHeight
+        return UnitPoint(x: 0, y: min(1, max(0, y)))
+    }
+
+    var body: some View {
+        ScrollView([.horizontal, .vertical]) {
+            ZStack(alignment: .topLeading) {
+                Canvas { context, size in
+                    drawGrid(in: &context, size: size)
+                    drawRegions(in: &context)
+                    drawNotes(in: &context)
+                    if let marquee {
+                        context.fill(Path(marquee), with: .color(accent.opacity(0.12)))
+                        context.stroke(Path(marquee), with: .color(accent.opacity(0.6)), lineWidth: 1)
+                    }
+                }
+                PlayheadView(transport: editor.transport, layout: layout)
+            }
+            .frame(width: contentSize.width, height: contentSize.height)
+            .contentShape(Rectangle())
+            .gesture(dragGesture)
+            .onTapGesture(count: 2, coordinateSpace: .local) { location in
+                if let hit = layout.hit(location, in: editor.notes) {
+                    editor.split(hit.note, at: layout.seconds(atX: location.x))
+                }
+            }
+            .onTapGesture(count: 1, coordinateSpace: .local) { location in
+                focused = true
+                select(at: location, adding: NSEvent.modifierFlags.contains(.shift))
+            }
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                switch phase {
+                case .active(let location):
+                    updateCursor(layout.hit(location, in: editor.notes)?.handle)
+                case .ended:
+                    updateCursor(nil)
+                }
+            }
+        }
+        .defaultScrollAnchor(initialAnchor)
+        .background(palette.canvas)
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+            editor.deleteSelected()
+            return .handled
+        }
+        .onKeyPress(characters: CharacterSet(charactersIn: "a")) { press in
+            guard press.modifiers.contains(.command) else { return .ignored }
+            editor.selection = Set(editor.notes.map(\.id))
+            return .handled
+        }
+        .overlay {
+            if editor.notes.isEmpty && editor.liveRegion == nil {
+                VoltaEmptyState(icon: "waveform",
+                                title: "No notes yet",
+                                subtitle: "Choose Record, then play your vocal track in the host. Its notes appear here.")
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityLabel("Notes")
+    }
+
+    // MARK: - Gestures
+
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .local)
+            .onChanged { value in
+                if drag == nil && marquee == nil {
+                    beginDrag(at: value.startLocation)
+                }
+                if drag != nil {
+                    continueDrag(value)
+                } else {
+                    marquee = CGRect(from: value.startLocation, to: value.location)
+                    selectInMarquee()
+                }
+            }
+            .onEnded { _ in
+                drag = nil
+                marquee = nil
+            }
+    }
+
+    private func beginDrag(at location: CGPoint) {
+        focused = true
+        guard let hit = layout.hit(location, in: editor.notes) else {
+            if !NSEvent.modifierFlags.contains(.shift) { editor.selection = [] }
+            marquee = CGRect(origin: location, size: .zero)
+            return
+        }
+        let note = hit.note
+        let handle = hit.handle
+        if !editor.selection.contains(note.id) {
+            editor.selection = NSEvent.modifierFlags.contains(.shift) ? editor.selection.union([note.id]) : [note.id]
+        }
+        // Edges stretch only the note grabbed; the body moves the selection.
+        let moving = handle == .body ? editor.selectedNotes : [note]
+        drag = DragState(handle: handle, origin: Dictionary(uniqueKeysWithValues: moving.map { ($0.id, $0) }))
+    }
+
+    private func continueDrag(_ value: DragGesture.Value) {
+        guard let drag else { return }
+        let seconds = Double(value.translation.width / pointsPerSecond)
+        let rows = Double(-value.translation.height / PianoRollLayout.rowHeight)
+        let fine = NSEvent.modifierFlags.contains(.option)
+        let semitones = fine ? rows : rows.rounded()
+
+        editor.notes = editor.notes.map { note in
+            guard let original = drag.origin[note.id] else { return note }
+            switch drag.handle {
+            case .body:
+                return original.moved(by: seconds, semitones: semitones)
+            case .endEdge:
+                return original.withEnd(original.end + seconds)
+            case .startEdge:
+                return original.withStart(original.start + seconds)
+            }
+        }
+    }
+
+    private func select(at location: CGPoint, adding: Bool) {
+        guard let note = layout.hit(location, in: editor.notes)?.note else {
+            if !adding { editor.selection = [] }
+            return
+        }
+        if adding {
+            editor.selection.formSymmetricDifference([note.id])
+        } else {
+            editor.selection = [note.id]
+        }
+    }
+
+    private func selectInMarquee() {
+        guard let marquee else { return }
+        editor.selection = Set(editor.notes.filter { layout.rect(for: $0).intersects(marquee) }.map(\.id))
+    }
+
+    private func updateCursor(_ handle: PianoRollLayout.Handle?) {
+        guard handle != hoverHandle else { return }
+        hoverHandle = handle
+        switch handle {
+        case .startEdge, .endEdge: NSCursor.resizeLeftRight.set()
+        case .body: NSCursor.openHand.set()
+        case nil: NSCursor.arrow.set()
+        }
+    }
+
+    // MARK: - Drawing
+
+    private func drawGrid(in context: inout GraphicsContext, size: CGSize) {
+        // Rows: darker bands for the black keys, a label on every C.
+        let blackKeys: Set<Int> = [1, 3, 6, 8, 10]
+        for pitch in PianoRollLayout.lowestPitch...PianoRollLayout.highestPitch {
+            let row = CGRect(x: 0, y: layout.y(Double(pitch)), width: size.width, height: PianoRollLayout.rowHeight)
+            if blackKeys.contains(pitch % 12) {
+                context.fill(Path(row), with: .color(palette.text.opacity(0.035)))
+            }
+            if pitch % 12 == 0 {
+                context.fill(Path(CGRect(x: 0, y: row.maxY - 0.5, width: size.width, height: 0.5)),
+                             with: .color(palette.text.opacity(0.12)))
+                context.draw(Text(TracedNote.name(of: pitch)).font(.system(size: 9)).foregroundStyle(palette.secondary),
+                             at: CGPoint(x: 14, y: row.midY), anchor: .leading)
+            }
+        }
+
+        // Columns: beats from the host tempo, stronger every bar of four.
+        let beat = 60.0 / max(20, editor.hostTempo)
+        var stride = 1
+        while CGFloat(beat * Double(stride)) * pointsPerSecond < 12 { stride *= 2 }
+        var index = 0
+        while CGFloat(Double(index) * beat) * pointsPerSecond <= size.width {
+            let x = layout.x(Double(index) * beat)
+            let isBar = index % 4 == 0
+            context.fill(Path(CGRect(x: x, y: 0, width: 0.5, height: size.height)),
+                         with: .color(palette.text.opacity(isBar ? 0.12 : 0.05)))
+            index += stride
+        }
+    }
+
+    private func drawRegions(in context: inout GraphicsContext) {
+        for region in editor.regions {
+            let strip = CGRect(x: layout.x(region.start), y: 0, width: layout.x(region.end) - layout.x(region.start), height: 3)
+            context.fill(Path(strip), with: .color(palette.secondary.opacity(0.5)))
+        }
+        if let live = editor.liveRegion {
+            let strip = CGRect(x: layout.x(live.start), y: 0, width: max(1, layout.x(live.end) - layout.x(live.start)), height: 3)
+            context.fill(Path(strip), with: .color(Color.red.opacity(0.8)))
+        }
+    }
+
+    private func drawNotes(in context: inout GraphicsContext) {
+        for note in editor.notes {
+            let frame = layout.rect(for: note)
+            let selected = editor.selection.contains(note.id)
+            let shape = Path(roundedRect: frame, cornerRadius: 3)
+
+            // Where it was sung, if it has moved in pitch.
+            if abs(note.pitch - note.center.rounded()) > 0.01 {
+                var ghost = frame
+                ghost.origin.y = layout.y(note.center.rounded())
+                context.stroke(Path(roundedRect: ghost, cornerRadius: 3), with: .color(palette.secondary.opacity(0.35)),
+                               style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+            }
+
+            context.fill(shape, with: .color(accent.opacity(selected ? 0.75 : 0.35)))
+            context.stroke(shape, with: .color(accent.opacity(selected ? 1 : 0.6)), lineWidth: selected ? 1.5 : 1)
+            drawCurve(for: note, in: &context, selected: selected)
+
+            if frame.width > 34 {
+                context.draw(Text(TracedNote.name(of: Int(note.pitch.rounded())))
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(palette.text),
+                             at: CGPoint(x: frame.minX + 4, y: frame.midY), anchor: .leading)
+            }
+        }
+    }
+
+    /// The sung pitch, as it will play back, drawn over the note.
+    private func drawCurve(for note: TracedNote, in context: inout GraphicsContext, selected: Bool) {
+        let curve = editor.sungCurve(for: note)
+        var path = Path()
+        var drawing = false
+        for (index, value) in curve.values.enumerated() {
+            let source = curve.firstSeconds + Double(index) * curve.hopSeconds
+            guard value > 0, source >= note.sourceStart, source <= note.sourceEnd else {
+                drawing = false
+                continue
+            }
+            let point = CGPoint(x: layout.x(note.playbackTime(atSource: source)),
+                                y: layout.y(note.playedPitch(forSung: Double(value))) + PianoRollLayout.rowHeight / 2)
+            if drawing { path.addLine(to: point) } else { path.move(to: point) }
+            drawing = true
+        }
+        context.stroke(path, with: .color(palette.text.opacity(selected ? 0.9 : 0.6)), lineWidth: 1)
+    }
+}
+
+/// The host playhead, redrawn on its own so notes don't redraw with it.
+private struct PlayheadView: View {
+    @ObservedObject var transport: TracerTransport
+    let layout: PianoRollLayout
+    @Environment(\.voltaPalette) private var palette
+
+    var body: some View {
+        Rectangle()
+            .fill(transport.isRecording ? Color.red : palette.text.opacity(0.7))
+            .frame(width: 1)
+            .frame(maxHeight: .infinity)
+            .offset(x: layout.x(transport.playhead))
+            .allowsHitTesting(false)
+    }
+}
+
+private extension CGRect {
+    init(from a: CGPoint, to b: CGPoint) {
+        self.init(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+    }
+}

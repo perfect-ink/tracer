@@ -1,0 +1,220 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+
+/*
+ The edit model the render thread plays back: the notes as the person has
+ edited them, and the timeline ranges Tracer has recorded audio for.
+
+ Times are in seconds so the model doesn't depend on the sample rate. A note
+ keeps where it was sung (source) separately from where it plays now
+ (destination); when the two lengths differ, the note is time-stretched.
+ */
+struct TracerNoteData {
+    double sourceStart = 0.0;
+    double sourceEnd = 0.0;
+    double start = 0.0;
+    double end = 0.0;
+    // Target pitch, a fractional MIDI note number.
+    double pitch = 60.0;
+    // Average sung pitch over the note, as traced.
+    double center = 60.0;
+    // 0...1: how far the note's average tuning is pulled onto `pitch`.
+    float centerAmount = 0.0f;
+    // 0...1: how far the wobble around the average is flattened.
+    float driftAmount = 0.0f;
+    float gainDb = 0.0f;
+    float formantSemitones = 0.0f;
+    // MIDI velocity (1...127) used when the note plays as MIDI.
+    float velocity = 100.0f;
+};
+
+struct TracerRegionData {
+    double start = 0.0;
+    double end = 0.0;
+};
+
+struct EditSnapshot {
+    static constexpr int kMaxNotes = 4096;
+    static constexpr int kMaxRegions = 256;
+
+    // Sorted by destination start, non-overlapping (the publisher sorts them).
+    std::array<TracerNoteData, kMaxNotes> notes;
+    int noteCount = 0;
+    std::array<TracerRegionData, kMaxRegions> regions;
+    int regionCount = 0;
+    uint64_t version = 0;
+
+    bool regionContains(double seconds) const {
+        for (int i = 0; i < regionCount; ++i) {
+            if (seconds >= regions[i].start && seconds < regions[i].end) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Index of the note whose destination covers `seconds`, or -1.
+    int noteAt(double seconds) const {
+        int lo = 0, hi = noteCount;
+        while (lo < hi) {
+            int mid = (lo + hi) / 2;
+            if (notes[mid].end <= seconds) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if (lo < noteCount && notes[lo].start <= seconds) {
+            return lo;
+        }
+        return -1;
+    }
+
+    /*
+     Where the audio heard at destination time `seconds` was sung.
+
+     Inside a note the destination maps linearly onto its source range, which
+     time-stretches a resized note. The gaps between notes stretch to join one
+     note's sung end to the next note's sung start, so breaths and consonants
+     follow the notes around them. Before the first and after the last note,
+     time runs one to one.
+     */
+    double sourceTime(double seconds) const {
+        if (noteCount == 0) {
+            return seconds;
+        }
+        int lo = 0, hi = noteCount;
+        while (lo < hi) {
+            int mid = (lo + hi) / 2;
+            if (notes[mid].start <= seconds) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        int before = lo - 1;  // last note starting at or before `seconds`
+        if (before < 0) {
+            const TracerNoteData& first = notes[0];
+            return first.sourceStart + (seconds - first.start);
+        }
+        const TracerNoteData& note = notes[before];
+        if (seconds < note.end) {
+            double length = note.end - note.start;
+            double t = length > 0.0 ? (seconds - note.start) / length : 0.0;
+            return note.sourceStart + t * (note.sourceEnd - note.sourceStart);
+        }
+        if (before + 1 >= noteCount) {
+            return note.sourceEnd + (seconds - note.end);
+        }
+        const TracerNoteData& next = notes[before + 1];
+        double gap = next.start - note.end;
+        double sourceGap = next.sourceStart - note.sourceEnd;
+        if (gap <= 0.0 || sourceGap < 0.0) {
+            // Notes were moved past each other: carry on from where the
+            // previous note's audio ended.
+            return note.sourceEnd + (seconds - note.end);
+        }
+        return note.sourceEnd + (seconds - note.end) * (sourceGap / gap);
+    }
+};
+
+/*
+ Hands EditSnapshots from one writer thread (main) to one reader thread
+ (render) without locks or allocation: a classic triple buffer. The writer
+ fills the back slot and swaps it into the middle; the reader swaps the
+ middle into its front slot when a new one is waiting.
+ */
+class SnapshotExchange {
+public:
+    SnapshotExchange() {
+        for (auto& slot : mSlots) {
+            slot = new EditSnapshot();
+        }
+    }
+    ~SnapshotExchange() {
+        for (auto* slot : mSlots) {
+            delete slot;
+        }
+    }
+    SnapshotExchange(const SnapshotExchange&) = delete;
+    SnapshotExchange& operator=(const SnapshotExchange&) = delete;
+
+    // Writer: fill this, then publish().
+    EditSnapshot& back() { return *mSlots[mBack]; }
+
+    void publish() {
+        mSlots[mBack]->version = ++mVersion;
+        int middle = mMiddle.exchange(mBack | kFresh, std::memory_order_acq_rel);
+        mBack = middle & kIndexMask;
+    }
+
+    // Reader: the newest published snapshot.
+    const EditSnapshot& acquire() {
+        if (mMiddle.load(std::memory_order_acquire) & kFresh) {
+            int middle = mMiddle.exchange(mFront, std::memory_order_acq_rel);
+            mFront = middle & kIndexMask;
+        }
+        return *mSlots[mFront];
+    }
+
+private:
+    static constexpr int kFresh = 4;
+    static constexpr int kIndexMask = 3;
+
+    std::array<EditSnapshot*, 3> mSlots{};
+    int mBack = 0;
+    std::atomic<int> mMiddle{1};
+    int mFront = 2;
+    uint64_t mVersion = 0;
+};
+
+/*
+ What the render thread tells the main thread while recording. Sent through
+ a fixed-size single-producer, single-consumer queue.
+ */
+struct TraceEvent {
+    enum Kind : int32_t { NoteStart = 0, NoteEnd = 1, SegmentStart = 2, SegmentEnd = 3 };
+    int32_t kind = NoteStart;
+    uint32_t id = 0;
+    double time = 0.0;     // timeline seconds
+    double value = 0.0;    // NoteStart: detected MIDI note; NoteEnd: average pitch
+    float velocity = 0.0f;
+};
+
+template <typename T, int Capacity>
+class SpscQueue {
+    static_assert((Capacity & (Capacity - 1)) == 0, "Capacity must be a power of two");
+
+public:
+    bool push(const T& value) {
+        uint32_t head = mHead.load(std::memory_order_relaxed);
+        uint32_t tail = mTail.load(std::memory_order_acquire);
+        if (head - tail >= (uint32_t)Capacity) {
+            return false;
+        }
+        mItems[head & (Capacity - 1)] = value;
+        mHead.store(head + 1, std::memory_order_release);
+        return true;
+    }
+
+    bool pop(T& out) {
+        uint32_t tail = mTail.load(std::memory_order_relaxed);
+        uint32_t head = mHead.load(std::memory_order_acquire);
+        if (tail == head) {
+            return false;
+        }
+        out = mItems[tail & (Capacity - 1)];
+        mTail.store(tail + 1, std::memory_order_release);
+        return true;
+    }
+
+private:
+    std::array<T, Capacity> mItems{};
+    std::atomic<uint32_t> mHead{0};
+    std::atomic<uint32_t> mTail{0};
+};

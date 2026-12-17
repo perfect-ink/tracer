@@ -6,11 +6,16 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <memory>
 #include <span>
 #include <vector>
 
+#include "EditModel.hpp"
 #include "MidiMath.hpp"
 #include "NoteStateMachine.hpp"
+#include "NoteTracer.hpp"
+#include "PsolaRenderer.hpp"
+#include "TimelineAudio.hpp"
 #include "TracerParameterAddresses.h"
 #include "YinPitchDetector.hpp"
 
@@ -54,17 +59,47 @@ private:
 };
 
 /*
+ Everything the render thread shares with the main thread: the recorded
+ audio and pitch curve, the published note edits, the trace events going
+ back, and a few positions for the UI. Kept behind a shared_ptr so the kernel
+ itself stays copyable for Swift (atomics are not).
+ */
+struct TracerEditorState {
+    TimelineAudio audio;
+    SnapshotExchange edits;
+    NoteTracer::EventQueue events;
+    std::atomic<double> playheadSeconds{0.0};
+    std::atomic<double> recordHeadSeconds{0.0};
+    std::atomic<bool> recording{false};
+    std::atomic<bool> transportMoving{false};
+    std::atomic<bool> droppedAudio{false};
+    std::atomic<double> tempo{120.0};
+};
+
+/*
  TracerDSPKernel
  As a non-ObjC class, this is safe to use from the render thread.
 
- Listens to a mono audio input, runs YIN pitch detection on overlapping
- analysis windows, and emits MIDI note on/off/pitch-bend events for the
- detected monophonic pitch. Audio is passed through unchanged.
+ Two modes:
+ - Record: passes audio through, emits MIDI for the detected monophonic
+   pitch (as before), and while the host transport runs, records the audio,
+   its pitch curve and the traced notes on the host timeline.
+ - Play: while the transport runs, replaces the recorded parts of the
+   timeline with the recording re-rendered through the person's note edits
+   (PsolaRenderer), and plays the edited notes as MIDI.
  */
 class TracerDSPKernel {
 public:
     static constexpr int kWindowSize = 1024;
-    static constexpr int kHopSize = 256;
+    static constexpr int kHopSize = TimelineAudio::kHopSize;
+    // NoteStateMachine confirms a note on its second matching hop.
+    static constexpr int kConfirmHops = 1;
+
+    enum Mode { ModeRecord = 0, ModePlay = 1 };
+
+    TracerDSPKernel() : mEditor(std::make_shared<TracerEditorState>()) {
+        mNoteTracer.setQueue(&mEditor->events);
+    }
 
     void initialize(int inputChannelCount, int outputChannelCount, double inSampleRate) {
         mSampleRate = inSampleRate;
@@ -77,6 +112,9 @@ public:
 
         mPitchDetector.prepare(inSampleRate, kWindowSize);
         mNoteStateMachine.reset();
+        mRenderer.prepare(inSampleRate, (int)std::max<AUAudioFrameCount>(mMaxFramesToRender, 4096));
+        mSegmentOpen = false;
+        mPlayingNote = -1;
 
         mMeterNote = 0.0f;
         mMeterFrequency = 0.0f;
@@ -101,6 +139,9 @@ public:
             case TracerParameterAddress::pitchBendEnable:
                 mPitchBendEnable = value >= 0.5f;
                 break;
+            case TracerParameterAddress::mode:
+                mMode = value >= 0.5f ? ModePlay : ModeRecord;
+                break;
         }
     }
 
@@ -112,6 +153,8 @@ public:
                 return (AUValue)mSensitivity;
             case TracerParameterAddress::pitchBendEnable:
                 return mPitchBendEnable ? 1.0f : 0.0f;
+            case TracerParameterAddress::mode:
+                return (AUValue)mMode;
             case TracerParameterAddress::detectedNote:
                 return mMeterNote;
             case TracerParameterAddress::detectedFrequency:
@@ -130,6 +173,99 @@ public:
     // MARK: - MIDI Output
     void setMIDIOutputEventBlock(AUMIDIOutputEventBlock midiOutBlock) { mMIDIOutputEventBlock = midiOutBlock; }
 
+    // MARK: - Host transport
+    void setTransportStateBlock(AUHostTransportStateBlock block) { mTransportStateBlock = block; }
+    void setMusicalContextBlock(AUHostMusicalContextBlock block) { mMusicalContextBlock = block; }
+
+    /*
+     Called once at the top of every render cycle: reads where the host
+     transport is, so process() can place each sample on the timeline. With
+     no transport (a plain AVAudioEngine), the timeline free-runs.
+     */
+    void beginRenderCycle(AUEventSampleTime sampleTime, AUAudioFrameCount frameCount) {
+        mCycleSampleTime = sampleTime;
+        if (mTransportStateBlock) {
+            AUHostTransportStateFlags flags = 0;
+            double position = 0.0, cycleStart = 0.0, cycleEnd = 0.0;
+            if (mTransportStateBlock(&flags, &position, &cycleStart, &cycleEnd)) {
+                mCycleTimeline = (int64_t)std::llround(position);
+                mTransportMoving = (flags & AUHostTransportStateMoving) != 0;
+            } else {
+                mTransportMoving = false;
+            }
+        } else {
+            mCycleTimeline = mFreeRunTimeline;
+            mFreeRunTimeline += frameCount;
+            mTransportMoving = true;
+        }
+        if (mMusicalContextBlock) {
+            double tempo = 0.0;
+            if (mMusicalContextBlock(&tempo, nullptr, nullptr, nullptr, nullptr, nullptr) && tempo > 0.0) {
+                mEditor->tempo.store(tempo, std::memory_order_relaxed);
+            }
+        }
+        mEditor->transportMoving.store(mTransportMoving, std::memory_order_relaxed);
+        mEditor->playheadSeconds.store((double)mCycleTimeline / mSampleRate, std::memory_order_relaxed);
+    }
+
+    // MARK: - Editor (main thread)
+
+    // Publishes the edited notes and recorded regions to the render thread.
+    void publishEdits(const TracerNoteData* notes, int32_t noteCount,
+                      const TracerRegionData* regions, int32_t regionCount) {
+        EditSnapshot& snapshot = mEditor->edits.back();
+        noteCount = std::clamp<int32_t>(noteCount, 0, EditSnapshot::kMaxNotes);
+        regionCount = std::clamp<int32_t>(regionCount, 0, EditSnapshot::kMaxRegions);
+        std::copy(notes, notes + noteCount, snapshot.notes.begin());
+        std::copy(regions, regions + regionCount, snapshot.regions.begin());
+        auto first = snapshot.notes.begin();
+        std::sort(first, first + noteCount, [](const TracerNoteData& a, const TracerNoteData& b) {
+            return a.start < b.start;
+        });
+        // Playback needs non-overlapping notes; a note that runs into the
+        // next one is cut where the next one starts.
+        for (int32_t i = 0; i + 1 < noteCount; ++i) {
+            snapshot.notes[(size_t)i].end = std::min(snapshot.notes[(size_t)i].end, snapshot.notes[(size_t)i + 1].start);
+        }
+        snapshot.noteCount = noteCount;
+        snapshot.regionCount = regionCount;
+        mEditor->edits.publish();
+    }
+
+    bool popTraceEvent(TraceEvent& event) { return mEditor->events.pop(event); }
+
+    double playheadSeconds() const { return mEditor->playheadSeconds.load(std::memory_order_relaxed); }
+    double recordHeadSeconds() const { return mEditor->recordHeadSeconds.load(std::memory_order_relaxed); }
+    bool isRecording() const { return mEditor->recording.load(std::memory_order_relaxed); }
+    bool isTransportMoving() const { return mEditor->transportMoving.load(std::memory_order_relaxed); }
+    bool takeDroppedAudioFlag() { return mEditor->droppedAudio.exchange(false); }
+    double sampleRate() const { return mSampleRate; }
+    int32_t hopSize() const { return kHopSize; }
+    // The host's tempo in BPM (120 when the host doesn't say).
+    double hostTempo() const { return mEditor->tempo.load(std::memory_order_relaxed); }
+    void setNextNoteId(uint32_t id) { mNoteTracer.setNextId(id); }
+
+    // Call on a main-thread timer: allocates recording space ahead of the
+    // playhead while in Record mode, and frees cleared audio.
+    void maintainStorage(double now) {
+        if (mMode == ModeRecord) {
+            int64_t playhead = (int64_t)(playheadSeconds() * mSampleRate);
+            mEditor->audio.ensureAllocated(playhead - (int64_t)mSampleRate, playhead + (int64_t)(20.0 * mSampleRate));
+        }
+        mEditor->audio.collectRetired(now);
+    }
+
+    void clearRecording(double now) { mEditor->audio.clear(now); }
+
+    void loadAudio(int64_t start, const float* samples, int64_t count) { mEditor->audio.loadAudio(start, samples, count); }
+    void loadCurve(int64_t firstHop, const float* values, int64_t count) { mEditor->audio.loadCurve(firstHop, values, count); }
+    void copyAudio(int64_t start, float* out, int64_t count) const { mEditor->audio.copyAudio(start, out, count); }
+    void copyCurve(int64_t firstHop, float* out, int64_t count) const {
+        for (int64_t i = 0; i < count; ++i) {
+            out[i] = mEditor->audio.curveAtHop(firstHop + i);
+        }
+    }
+
     /**
      MARK: - Internal Process
 
@@ -142,6 +278,30 @@ public:
 
         const float* input = inputBuffers[0];
         float* output = outputBuffers[0];
+        const int64_t timeline = mCycleTimeline + (int64_t)(bufferStartTime - mCycleSampleTime);
+        const bool rolling = mTransportMoving && !mBypassed;
+
+        if (mMode == ModePlay) {
+            closeRecording();
+            if (rolling) {
+                const EditSnapshot& edits = mEditor->edits.acquire();
+                mRenderer.render(mEditor->audio, edits, timeline, (int)frameCount, input, output);
+                emitPlaybackMidi(edits, timeline, bufferStartTime, frameCount);
+            } else {
+                std::copy(input, input + frameCount, output);
+                mRenderer.reset();
+                stopPlaybackNote(bufferStartTime);
+            }
+            return;
+        }
+
+        stopPlaybackNote(bufferStartTime);
+        const bool recording = rolling;
+        if (recording) {
+            record(input, timeline, frameCount);
+        } else {
+            closeRecording();
+        }
 
         AUAudioFrameCount processed = 0;
         while (processed < frameCount) {
@@ -156,7 +316,7 @@ public:
 
             if (mSamplesSinceLastHop >= kHopSize) {
                 mSamplesSinceLastHop = 0;
-                runAnalysisHop(bufferStartTime + (AUEventSampleTime)processed);
+                runAnalysisHop(bufferStartTime + (AUEventSampleTime)processed, timeline + (int64_t)processed, recording);
             }
         }
     }
@@ -181,11 +341,109 @@ public:
     bool mBypassed = false;
     AUAudioFrameCount mMaxFramesToRender = 1024;
     AUMIDIOutputEventBlock mMIDIOutputEventBlock = nullptr;
+    AUHostTransportStateBlock mTransportStateBlock = nullptr;
+    AUHostMusicalContextBlock mMusicalContextBlock = nullptr;
 
 private:
-    void runAnalysisHop(AUEventSampleTime hopTime) {
+    // MARK: Recording
+
+    void record(const float* input, int64_t timeline, AUAudioFrameCount frameCount) {
+        if (!mSegmentOpen || timeline != mRecordExpected) {
+            closeRecording();
+            mSegmentOpen = true;
+            sendSegmentEvent(TraceEvent::SegmentStart, timeline);
+            mEditor->recording.store(true, std::memory_order_relaxed);
+        }
+        if (!mEditor->audio.write(timeline, input, frameCount)) {
+            mEditor->droppedAudio.store(true, std::memory_order_relaxed);
+        }
+        mRecordExpected = timeline + (int64_t)frameCount;
+        mEditor->recordHeadSeconds.store((double)mRecordExpected / mSampleRate, std::memory_order_relaxed);
+    }
+
+    void closeRecording() {
+        if (!mSegmentOpen) {
+            return;
+        }
+        mSegmentOpen = false;
+        mNoteTracer.close((double)mRecordExpected / mSampleRate);
+        sendSegmentEvent(TraceEvent::SegmentEnd, mRecordExpected);
+        mEditor->recording.store(false, std::memory_order_relaxed);
+    }
+
+    void sendSegmentEvent(TraceEvent::Kind kind, int64_t timeline) {
+        TraceEvent event;
+        event.kind = kind;
+        event.id = ++mSegmentId;
+        event.time = (double)timeline / mSampleRate;
+        mEditor->events.push(event);
+    }
+
+    // MARK: Playback MIDI
+
+    void emitPlaybackMidi(const EditSnapshot& edits, int64_t timeline, AUEventSampleTime bufferStartTime, AUAudioFrameCount frameCount) {
+        if (timeline != mPlaybackExpected) {
+            stopPlaybackNote(bufferStartTime);
+        }
+        mPlaybackExpected = timeline + (int64_t)frameCount;
+
+        const double from = (double)timeline / mSampleRate;
+        const double to = (double)mPlaybackExpected / mSampleRate;
+        auto offsetOf = [&](double seconds) {
+            return bufferStartTime + (AUEventSampleTime)std::clamp<int64_t>((int64_t)std::llround((seconds - from) * mSampleRate), 0, (int64_t)frameCount - 1);
+        };
+
+        for (int i = 0; i < edits.noteCount; ++i) {
+            const TracerNoteData& note = edits.notes[(size_t)i];
+            if (note.end < from) {
+                continue;
+            }
+            if (note.start >= to) {
+                break;
+            }
+            int midiNote = std::clamp((int)std::lround(note.pitch), 0, 127);
+            if (note.start >= from) {
+                stopPlaybackNote(offsetOf(note.start));
+                sendMidi(offsetOf(note.start), 0x90, (uint8_t)midiNote, (uint8_t)std::clamp((int)note.velocity, 1, 127));
+                mPlayingNote = midiNote;
+                updateMeters(true, midiNote, (float)midiNoteToFrequency(note.pitch));
+            }
+            if (note.end < to && mPlayingNote == midiNote) {
+                stopPlaybackNote(offsetOf(note.end));
+            }
+        }
+    }
+
+    void stopPlaybackNote(AUEventSampleTime time) {
+        if (mPlayingNote < 0) {
+            return;
+        }
+        sendMidi(time, 0x80, (uint8_t)mPlayingNote, 0);
+        mPlayingNote = -1;
+        updateMeters(false, -1, 0.0f);
+    }
+
+    void sendMidi(AUEventSampleTime time, uint8_t status, uint8_t data1, uint8_t data2) {
+        if (!mMIDIOutputEventBlock) {
+            return;
+        }
+        uint8_t bytes[3] = {status, (uint8_t)(data1 & 0x7F), (uint8_t)(data2 & 0x7F)};
+        mMIDIOutputEventBlock(time, 0, 3, bytes);
+    }
+
+    static double midiNoteToFrequency(double note) { return 440.0 * std::pow(2.0, (note - 69.0) / 12.0); }
+
+    // MARK: Analysis
+
+    void runAnalysisHop(AUEventSampleTime hopTime, int64_t hopTimeline, bool recording) {
+        // The middle of the analysis window, on the timeline.
+        const int64_t centerSample = hopTimeline - kWindowSize / 2;
+        const double centerSeconds = (double)centerSample / mSampleRate;
+        const double confirmSeconds = (double)(kConfirmHops * kHopSize) / mSampleRate;
+
         if (mBypassed) {
             emitActions(hopTime, mNoteStateMachine.update(false, -1, 0.0, 0, false));
+            mNoteTracer.close(centerSeconds);
             updateMeters(false, -1, 0.0f);
             return;
         }
@@ -202,6 +460,12 @@ private:
 
         NoteActionList actions = mNoteStateMachine.update(gatesPassed, note, cents, velocity, mPitchBendEnable);
         emitActions(hopTime, actions);
+
+        const double pitch = gatesPassed ? frequencyToMidiNoteFloat(estimate.frequencyHz) : 0.0;
+        if (recording && centerSample >= 0) {
+            mEditor->audio.writeCurve(centerSample / kHopSize, (float)pitch);
+        }
+        mNoteTracer.hop(recording, centerSeconds, confirmSeconds, actions, pitch);
         updateMeters(mNoteStateMachine.isSustaining(), mNoteStateMachine.sustainedNote(), (float)estimate.frequencyHz);
     }
 
@@ -254,4 +518,21 @@ private:
     float mMeterNote = 0.0f;
     float mMeterFrequency = 0.0f;
     float mMeterNoteActive = 0.0f;
+
+    Mode mMode = ModeRecord;
+    std::shared_ptr<TracerEditorState> mEditor;
+    NoteTracer mNoteTracer;
+    PsolaRenderer mRenderer;
+
+    AUEventSampleTime mCycleSampleTime = 0;
+    int64_t mCycleTimeline = 0;
+    int64_t mFreeRunTimeline = 0;
+    bool mTransportMoving = false;
+
+    bool mSegmentOpen = false;
+    int64_t mRecordExpected = 0;
+    uint32_t mSegmentId = 0;
+
+    int64_t mPlaybackExpected = 0;
+    int mPlayingNote = -1;
 };

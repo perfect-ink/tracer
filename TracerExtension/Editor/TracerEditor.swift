@@ -1,0 +1,348 @@
+import Combine
+import Foundation
+import QuartzCore
+
+/// Where the host transport is, refreshed many times a second. Kept apart from
+/// `TracerEditor` so the moving playhead doesn't redraw every note.
+final class TracerTransport: ObservableObject {
+    @Published fileprivate(set) var playhead: Double = 0
+    @Published fileprivate(set) var isMoving = false
+    @Published fileprivate(set) var isRecording = false
+    @Published fileprivate(set) var droppedAudio = false
+}
+
+/// Keeps the traced notes and recorded regions in memory, applies the
+/// person's edits, hands them to the render thread, and saves and restores
+/// them (with the recorded audio) as part of the plugin state.
+///
+/// Everything runs on the main thread except `encodedSession()`, which hosts
+/// may call from any thread when they save.
+final class TracerEditor: ObservableObject, @unchecked Sendable {
+    @Published var notes: [TracedNote] = [] {
+        didSet { needsPublish = true }
+    }
+    @Published private(set) var regions: [RecordedRegion] = [] {
+        didSet { needsPublish = true }
+    }
+    @Published var selection: Set<UUID> = []
+    /// The region being recorded right now, growing with the record head.
+    @Published private(set) var liveRegion: RecordedRegion?
+
+    let transport = TracerTransport()
+
+    private weak var audioUnit: TracerAudioUnit?
+    private var timer: Timer?
+    private var needsPublish = true
+    private var openNotes: [UInt32: UUID] = [:]
+    private var segmentNotes: Set<UUID> = []
+
+    // A copy of the model for saving from any thread.
+    private let saveLock = NSLock()
+    private var savedNotes: [TracedNote] = []
+    private var savedRegions: [RecordedRegion] = []
+
+    static let stateKey = "TracerSession"
+    /// How long YIN's window lags behind the record head, for drawing open notes.
+    private static let analysisLag = 0.012
+
+    init(audioUnit: TracerAudioUnit) {
+        self.audioUnit = audioUnit
+        DispatchQueue.main.async { [weak self] in self?.startTimer() }
+    }
+
+    deinit {
+        timer?.invalidate()
+    }
+
+    private func startTimer() {
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in self?.poll() }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    // MARK: - Polling the render thread
+
+    private func poll() {
+        guard let audioUnit else { return }
+        audioUnit.kernel.maintainStorage(CACurrentMediaTime())
+
+        var event = TraceEvent()
+        while audioUnit.kernel.popTraceEvent(&event) {
+            handle(event)
+        }
+
+        let playhead = audioUnit.kernel.playheadSeconds()
+        if transport.playhead != playhead { transport.playhead = playhead }
+        let moving = audioUnit.kernel.isTransportMoving()
+        if transport.isMoving != moving { transport.isMoving = moving }
+        let recording = audioUnit.kernel.isRecording()
+        if transport.isRecording != recording { transport.isRecording = recording }
+        if audioUnit.kernel.takeDroppedAudioFlag() { transport.droppedAudio = true }
+
+        if var live = liveRegion {
+            live.end = audioUnit.kernel.recordHeadSeconds()
+            liveRegion = live
+            replaceNotes(sungIn: live)
+            let openEnd = live.end - Self.analysisLag
+            for uuid in openNotes.values {
+                if let index = notes.firstIndex(where: { $0.id == uuid }), notes[index].end < openEnd {
+                    notes[index].end = openEnd
+                    notes[index].sourceEnd = openEnd
+                }
+            }
+        }
+
+        if needsPublish {
+            publish()
+        }
+    }
+
+    /// Mirrors TraceEvent::Kind in EditModel.hpp.
+    private enum EventKind: Int32 {
+        case noteStart = 0, noteEnd = 1, segmentStart = 2, segmentEnd = 3
+    }
+
+    private func handle(_ event: TraceEvent) {
+        switch EventKind(rawValue: event.kind) {
+        case .segmentStart:
+            liveRegion = RecordedRegion(start: event.time, end: event.time)
+            segmentNotes = []
+        case .segmentEnd:
+            let region = RecordedRegion(start: liveRegion?.start ?? event.time, end: event.time)
+            replaceNotes(sungIn: region)
+            regions = RecordedRegion.merged(regions + [region])
+            liveRegion = nil
+            openNotes = [:]
+        case .noteStart:
+            let note = TracedNote(sourceStart: event.time, sourceEnd: event.time + TracedNote.minimumLength,
+                                  center: event.value, velocity: Double(event.velocity) * 127)
+            openNotes[event.id] = note.id
+            segmentNotes.insert(note.id)
+            notes.append(note)
+        case .noteEnd:
+            guard let uuid = openNotes.removeValue(forKey: event.id),
+                  let index = notes.firstIndex(where: { $0.id == uuid }) else { return }
+            var note = notes[index]
+            note.end = event.time
+            note.sourceEnd = event.time
+            note.center = event.value
+            note.pitch = event.value.rounded()
+            if note.length < TracedNote.minimumLength * 2 {
+                notes.remove(at: index)  // a blip, not a note
+            } else {
+                notes[index] = note
+            }
+        case nil:
+            break
+        }
+    }
+
+    /// Recording over audio replaces it, so notes sung there go.
+    private func replaceNotes(sungIn region: RecordedRegion) {
+        let kept = notes.removingNotes(sungIn: region, keeping: segmentNotes)
+        if kept.count != notes.count {
+            notes = kept
+        }
+    }
+
+    private func publish() {
+        needsPublish = false
+        var allRegions = regions
+        if let liveRegion { allRegions.append(liveRegion) }
+        let noteData = notes.map(\.data)
+        let regionData = allRegions.map(\.data)
+        noteData.withUnsafeBufferPointer { notePointer in
+            regionData.withUnsafeBufferPointer { regionPointer in
+                audioUnit?.kernel.publishEdits(notePointer.baseAddress, Int32(notePointer.count),
+                                               regionPointer.baseAddress, Int32(regionPointer.count))
+            }
+        }
+        saveLock.lock()
+        savedNotes = notes
+        savedRegions = RecordedRegion.merged(allRegions)
+        saveLock.unlock()
+    }
+
+    // MARK: - Editing
+
+    var selectedNotes: [TracedNote] { notes.filter { selection.contains($0.id) } }
+
+    func replace(_ note: TracedNote) {
+        if let index = notes.firstIndex(where: { $0.id == note.id }) {
+            notes[index] = note
+        }
+    }
+
+    /// Applies `change` to every selected note.
+    func updateSelected(_ change: (inout TracedNote) -> Void) {
+        notes = notes.map { note in
+            guard selection.contains(note.id) else { return note }
+            var edited = note
+            change(&edited)
+            return edited
+        }
+    }
+
+    func deleteSelected() {
+        notes.removeAll { selection.contains($0.id) }
+        selection = []
+    }
+
+    /// Splits `note` at playback time `time`.
+    func split(_ note: TracedNote, at time: Double) {
+        guard let index = notes.firstIndex(where: { $0.id == note.id }),
+              let parts = note.split(at: time) else { return }
+        notes.replaceSubrange(index...index, with: [parts.0, parts.1])
+        selection = [parts.0.id, parts.1.id]
+    }
+
+    /// Splits each selected note at the playhead if it's inside, else in the middle.
+    func splitSelected() {
+        for note in selectedNotes {
+            let playhead = transport.playhead
+            let time = playhead > note.start && playhead < note.end ? playhead : (note.start + note.end) / 2
+            split(note, at: time)
+        }
+    }
+
+    var canMerge: Bool { selection.count >= 2 }
+
+    /// Joins the selected notes into one, at the first note's pitch.
+    func mergeSelected() {
+        let chosen = selectedNotes.sorted { $0.start < $1.start }
+        guard var merged = chosen.first, chosen.count >= 2 else { return }
+        for note in chosen.dropFirst() {
+            merged = merged.merged(with: note)
+        }
+        notes.removeAll { selection.contains($0.id) }
+        notes.append(merged)
+        selection = [merged.id]
+    }
+
+    /// Removes every note and the recorded audio.
+    func clearAll() {
+        audioUnit?.kernel.clearRecording(CACurrentMediaTime())
+        notes = []
+        regions = []
+        selection = []
+        curveCache = [:]
+        transport.droppedAudio = false
+    }
+
+    // MARK: - Pitch curves for drawing
+
+    private struct CachedCurve {
+        let sourceStart: Double
+        let sourceEnd: Double
+        let values: [Float]
+    }
+    private var curveCache: [UUID: CachedCurve] = [:]
+
+    /// The sung pitch over a note, one value per analysis hop (0 where unvoiced).
+    /// Notes still being recorded aren't cached.
+    func sungCurve(for note: TracedNote) -> (firstSeconds: Double, hopSeconds: Double, values: [Float]) {
+        guard let audioUnit else { return (0, 1, []) }
+        let sampleRate = audioUnit.kernel.sampleRate()
+        let hop = Int64(audioUnit.kernel.hopSize())
+        let hopSeconds = Double(hop) / sampleRate
+        let firstHop = Int64((note.sourceStart / hopSeconds).rounded(.down))
+        let firstSeconds = Double(firstHop) * hopSeconds
+        if let cached = curveCache[note.id], cached.sourceStart == note.sourceStart, cached.sourceEnd == note.sourceEnd {
+            return (firstSeconds, hopSeconds, cached.values)
+        }
+        let count = max(0, Int64((note.sourceEnd / hopSeconds).rounded(.up)) - firstHop)
+        var values = [Float](repeating: 0, count: Int(count))
+        audioUnit.kernel.copyCurve(firstHop, &values, count)
+        if !openNotes.values.contains(note.id) {
+            curveCache[note.id] = CachedCurve(sourceStart: note.sourceStart, sourceEnd: note.sourceEnd, values: values)
+        }
+        return (firstSeconds, hopSeconds, values)
+    }
+
+    var hostTempo: Double { audioUnit?.kernel.hostTempo() ?? 120 }
+
+    func midiFileData() -> Data {
+        MIDIFileWriter.data(for: notes.sorted { $0.start < $1.start }, tempo: hostTempo)
+    }
+
+    // MARK: - Saving and restoring
+
+    private struct Take: Codable {
+        var startSample: Int64
+        /// 16-bit little-endian PCM.
+        var audio: Data
+        var firstHop: Int64
+        /// Float32 pitch curve, one value per analysis hop.
+        var curve: Data
+    }
+
+    private struct Session: Codable {
+        var version = 1
+        var sampleRate: Double
+        var notes: [TracedNote]
+        var regions: [RecordedRegion]
+        var takes: [Take]
+    }
+
+    /// The notes, regions and recorded audio as plugin-state data. Safe on any thread.
+    func encodedSession() -> Data? {
+        guard let audioUnit else { return nil }
+        saveLock.lock()
+        let notes = savedNotes
+        let regions = savedRegions
+        saveLock.unlock()
+
+        let sampleRate = audioUnit.kernel.sampleRate()
+        let hop = Int64(audioUnit.kernel.hopSize())
+        let takes = regions.map { region -> Take in
+            let first = Int64((region.start * sampleRate).rounded(.down))
+            let last = Int64((region.end * sampleRate).rounded(.up))
+            let count = max(0, last - first)
+            var samples = [Float](repeating: 0, count: Int(count))
+            audioUnit.kernel.copyAudio(first, &samples, count)
+            let pcm = samples.map { Int16(max(-1, min(1, $0)) * Float(Int16.max)).littleEndian }
+
+            let firstHop = first / hop
+            let hopCount = max(0, (last + hop - 1) / hop - firstHop)
+            var curve = [Float](repeating: 0, count: Int(hopCount))
+            audioUnit.kernel.copyCurve(firstHop, &curve, hopCount)
+            return Take(startSample: first,
+                        audio: pcm.withUnsafeBufferPointer { Data(buffer: $0) },
+                        firstHop: firstHop,
+                        curve: curve.withUnsafeBufferPointer { Data(buffer: $0) })
+        }
+
+        let session = Session(sampleRate: sampleRate, notes: notes, regions: regions, takes: takes)
+        return try? PropertyListEncoder().encode(session)
+    }
+
+    /// Restores a saved session. Runs on the main thread.
+    func restore(from data: Data) {
+        guard let session = try? PropertyListDecoder().decode(Session.self, from: data) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let audioUnit = self.audioUnit else { return }
+            audioUnit.kernel.clearRecording(CACurrentMediaTime())
+            for take in session.takes {
+                var pcm = [Int16](repeating: 0, count: take.audio.count / MemoryLayout<Int16>.size)
+                _ = pcm.withUnsafeMutableBytes { take.audio.copyBytes(to: $0) }
+                let samples = pcm.map { Float(Int16(littleEndian: $0)) / Float(Int16.max) }
+                samples.withUnsafeBufferPointer {
+                    audioUnit.kernel.loadAudio(take.startSample, $0.baseAddress, Int64($0.count))
+                }
+                var curve = [Float](repeating: 0, count: take.curve.count / MemoryLayout<Float>.size)
+                _ = curve.withUnsafeMutableBytes { take.curve.copyBytes(to: $0) }
+                curve.withUnsafeBufferPointer {
+                    audioUnit.kernel.loadCurve(take.firstHop, $0.baseAddress, Int64($0.count))
+                }
+            }
+            self.openNotes = [:]
+            self.curveCache = [:]
+            self.liveRegion = nil
+            self.selection = []
+            self.regions = session.regions
+            self.notes = session.notes
+            self.publish()
+        }
+    }
+}

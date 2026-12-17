@@ -133,6 +133,7 @@ public:
                 }
             }
 
+            mKernel.beginRenderCycle(AUEventSampleTime(timestamp->mSampleTime), frameCount);
             processWithEvents(inAudioBufferList, outAudioBufferList, timestamp, frameCount, realtimeEventListHead);
             return noErr;
         };

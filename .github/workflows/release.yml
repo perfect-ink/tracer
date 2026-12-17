@@ -18,7 +18,7 @@
 # upload, so the new download link shows up. The site has no scheduled rebuild,
 # so without this token a release only appears after the site's next deploy.
 #
-# Tracer has no test target yet, so a release runs no tests.
+# A release runs the DSP unit tests (make test) and builds only if they pass.
 name: Release
 
 on:
@@ -67,6 +67,9 @@ jobs:
 
       - name: Install build tools
         run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Test
+        run: make test
 
       - name: Build
         run: |

@@ -7,7 +7,7 @@ RELEASE_APP := $(BUILD_DIR)/Release/$(APP_NAME).app
 INSTALL_APP := /Applications/$(APP_NAME).app
 
 .DEFAULT_GOAL := all
-.PHONY: all setup generate dev build clean open close install uninstall reinstall install-open help
+.PHONY: all setup generate dev build test clean open close install uninstall reinstall install-open help
 
 ##@ Help
 
@@ -32,6 +32,13 @@ dev: generate close ## Delete the old Debug build, build, then open it
 
 build: generate ## Release build
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Release CONFIGURATION_BUILD_DIR="$(CURDIR)/$(BUILD_DIR)/Release" build
+
+DSP_TESTS := $(BUILD_DIR)/tests/TracerDSPTests
+
+test: ## Build and run the DSP unit tests (plain C++, no Xcode needed)
+	@mkdir -p $(BUILD_DIR)/tests
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -ITracerExtension/DSP Tests/TracerDSPTests.cpp TracerExtension/DSP/PsolaRenderer.cpp TracerExtension/DSP/YinPitchDetector.cpp -o $(DSP_TESTS)
+	./$(DSP_TESTS)
 
 clean: ## Remove build/
 	rm -rf $(BUILD_DIR)

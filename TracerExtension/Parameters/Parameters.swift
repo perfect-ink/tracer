@@ -20,6 +20,15 @@ let TracerParameterSpecs = ParameterTreeSpec {
             defaultValue: 0.5
         )
         ParameterSpec(
+            address: .mode,
+            identifier: "mode",
+            name: "Mode",
+            units: .indexed,
+            valueRange: 0.0...1.0,
+            defaultValue: 0.0,
+            valueStrings: ["Record", "Play"]
+        )
+        ParameterSpec(
             address: .pitchBendEnable,
             identifier: "pitchBendEnable",
             name: "Pitch Bend",

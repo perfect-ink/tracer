@@ -10,5 +10,7 @@ typedef NS_ENUM(AUParameterAddress, TracerParameterAddress) {
     // never written by a host.
     detectedNote = 3,
     detectedFrequency = 4,
-    noteActive = 5
+    noteActive = 5,
+    // 0 = Record, 1 = Play (see TracerDSPKernel).
+    mode = 6
 };

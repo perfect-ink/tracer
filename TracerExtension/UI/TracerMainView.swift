@@ -1,21 +1,144 @@
+import AudioToolbox
 import SwiftUI
+import UniformTypeIdentifiers
 import VoltaNative
 
 struct TracerMainView: View {
     var parameterTree: ObservableAUParameterGroup
     let rawParameterTree: AUParameterTree
+    @ObservedObject var editor: TracerEditor
     @Environment(\.voltaAccent) private var accent
 
+    @State private var pointsPerSecond: CGFloat = 120
+    @State private var exportingMIDI = false
+    @State private var confirmingClear = false
+
     var body: some View {
-        VStack(spacing: 16) {
-            PitchReadoutView(parameterTree: rawParameterTree)
+        VStack(spacing: 0) {
+            toolbar
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             VoltaDivider()
-            ParameterControlsView(parameterTree: parameterTree)
+            PianoRollView(editor: editor, pointsPerSecond: $pointsPerSecond)
+            VoltaDivider()
+            bottomBar
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
         }
-        .padding(16)
-        .frame(minWidth: 320, minHeight: 320)
+        .frame(minWidth: 720, minHeight: 460)
         .background(Color.voltaCanvas)
         .voltaControls()
         .tint(accent)
+        .fileExporter(isPresented: $exportingMIDI, document: MIDIDocument(data: editor.midiFileData()),
+                      contentType: .midi, defaultFilename: "Tracer Notes") { _ in }
+        .confirmationDialog("Clear all notes and recorded audio?", isPresented: $confirmingClear) {
+            Button("Clear", role: .destructive) { editor.clearAll() }
+        } message: {
+            Text("This can't be undone.")
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 12) {
+            ModePicker(param: parameterTree.global.mode)
+            RecordingStatus(transport: editor.transport)
+            Spacer()
+            Group {
+                iconButton("scissors", help: "Split the selected notes at the playhead") { editor.splitSelected() }
+                    .disabled(editor.selection.isEmpty)
+                iconButton("arrow.triangle.merge", help: "Merge the selected notes") { editor.mergeSelected() }
+                    .disabled(!editor.canMerge)
+                iconButton("trash", help: "Delete the selected notes") { editor.deleteSelected() }
+                    .disabled(editor.selection.isEmpty)
+            }
+            VoltaDivider().frame(height: 18)
+            iconButton("minus.magnifyingglass", help: "Zoom out") { pointsPerSecond = max(20, pointsPerSecond / 1.5) }
+            iconButton("plus.magnifyingglass", help: "Zoom in") { pointsPerSecond = min(1200, pointsPerSecond * 1.5) }
+            VoltaDivider().frame(height: 18)
+            Button("Export MIDI") { exportingMIDI = true }
+                .disabled(editor.notes.isEmpty)
+            Button("Clear") { confirmingClear = true }
+                .disabled(editor.notes.isEmpty && editor.regions.isEmpty)
+        }
+    }
+
+    private var bottomBar: some View {
+        HStack(alignment: .center, spacing: 20) {
+            PitchReadoutView(parameterTree: rawParameterTree)
+                .frame(width: 120)
+            ModeControls(mode: parameterTree.global.mode, parameterTree: parameterTree, editor: editor)
+            Spacer()
+        }
+    }
+
+    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .frame(width: 18, height: 18)
+        }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+/// Record or Play, bound to the Mode parameter so hosts can automate it.
+private struct ModePicker: View {
+    @ObservedObject var param: ObservableAUParameter
+
+    var body: some View {
+        VoltaSegmentedControl("Mode", options: [
+            VoltaOption("Record", value: 0, symbol: "record.circle"),
+            VoltaOption("Play", value: 1, symbol: "play.fill"),
+        ], selection: Binding(
+            get: { Int(param.value.rounded()) },
+            set: { param.value = AUValue($0) }
+        ))
+    }
+}
+
+/// Detection controls while recording; the selected notes' controls while playing.
+private struct ModeControls: View {
+    @ObservedObject var mode: ObservableAUParameter
+    var parameterTree: ObservableAUParameterGroup
+    @ObservedObject var editor: TracerEditor
+
+    var body: some View {
+        if mode.value < 0.5 {
+            ParameterControlsView(parameterTree: parameterTree)
+        } else {
+            NoteControlsView(editor: editor)
+        }
+    }
+}
+
+private struct RecordingStatus: View {
+    @ObservedObject var transport: TracerTransport
+
+    var body: some View {
+        if transport.isRecording {
+            Label("Recording", systemImage: "circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.red)
+        } else if transport.droppedAudio {
+            Text("Some audio was missed while recording")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The traced notes as a Standard MIDI File, for the save panel.
+struct MIDIDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.midi] }
+    let data: Data
+
+    init(data: Data) { self.data = data }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

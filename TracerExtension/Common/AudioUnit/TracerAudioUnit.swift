@@ -6,6 +6,10 @@ public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
     var processHelper: AUProcessHelper?
     var inputBus = BufferedInputBus()
 
+    /// The traced notes and recorded audio, kept for the life of the plugin
+    /// and saved with its state.
+    private(set) lazy var editor = TracerEditor(audioUnit: self)
+
     private var outputBus: AUAudioUnitBus?
     private var _inputBusses: AUAudioUnitBusArray!
     private var _outputBusses: AUAudioUnitBusArray!
@@ -25,6 +29,7 @@ public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
         _outputBusses = AUAudioUnitBusArray(audioUnit: self, busType: AUAudioUnitBusType.output, busses: [outputBus!])
 
         processHelper = AUProcessHelper(&kernel, &inputBus)
+        _ = editor
     }
 
     public override var inputBusses: AUAudioUnitBusArray {
@@ -66,6 +71,25 @@ public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
         return ["Tracer MIDI Out"]
     }
 
+    // MARK: - State
+
+    /// Adds the traced notes and recorded audio to the host's saved state.
+    public override var fullState: [String: Any]? {
+        get {
+            var state = super.fullState ?? [:]
+            if let session = editor.encodedSession() {
+                state[TracerEditor.stateKey] = session
+            }
+            return state
+        }
+        set {
+            super.fullState = newValue
+            if let session = newValue?[TracerEditor.stateKey] as? Data {
+                editor.restore(from: session)
+            }
+        }
+    }
+
     // MARK: - Rendering
     public override var internalRenderBlock: AUInternalRenderBlock {
         return processHelper!.internalRenderBlock()
@@ -87,6 +111,9 @@ public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
         if let midiBlock = self.midiOutputEventBlock {
             kernel.setMIDIOutputEventBlock(midiBlock)
         }
+        // Recording and playback follow the host timeline.
+        kernel.setTransportStateBlock(self.transportStateBlock)
+        kernel.setMusicalContextBlock(self.musicalContextBlock)
         kernel.initialize(Int32(inputChannelCount), Int32(outputChannelCount), outputBus!.format.sampleRate)
         processHelper?.setChannelCount(UInt32(inputChannelCount), UInt32(outputChannelCount))
 
@@ -126,6 +153,9 @@ public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
         parameterTree?.implementorStringFromValueCallback = { param, valuePtr in
             guard let value = valuePtr?.pointee else {
                 return "-"
+            }
+            if let strings = param.valueStrings, strings.indices.contains(Int(value)) {
+                return strings[Int(value)]
             }
             return NSString.localizedStringWithFormat("%.f", value) as String
         }

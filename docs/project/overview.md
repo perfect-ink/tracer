@@ -1,6 +1,6 @@
 ## Overview
 
-Tracer is a macOS Audio Unit (AUv3) that detects pitch and turns it into MIDI notes, with a SwiftUI host app that loads the extension. The DSP is C++ (YIN pitch detection and a note state machine) and the AU, parameters and UI are Swift. Building needs macOS 14+ and full Xcode.
+Tracer is a macOS Audio Unit (AUv3) vocal pitch editor: it detects pitch and turns it into MIDI notes, records the vocal and its notes on the host timeline, and plays it back with the person's note edits (see [vocal_pitch_editor.md](../features/vocal_pitch_editor.md)). A SwiftUI host app loads the extension. The DSP is C++ (YIN pitch detection and a note state machine) and the AU, parameters and UI are Swift. Building needs macOS 14+ and full Xcode.
 
 ### Commands
 
@@ -12,14 +12,17 @@ Tracer is a macOS Audio Unit (AUv3) that detects pitch and turns it into MIDI no
 - `make help`: list every target.
 - `make clean`: remove `build/`.
 - `make rules` / `make rules-check`: sync or check the shared rules in `docs/rules/`.
+- `make test`: build and run the DSP unit tests in `Tests/` with the system C++ compiler (no Xcode needed).
 
-There is no test target yet. Check changes with `make dev` by loading the AU in the host app (or a DAW).
+The Swift code has no tests yet. Check those changes with `make dev` by loading the AU in the host app (or a DAW).
 
 ### Layout
 
-- `TracerExtension/DSP/`: realtime pitch detection (`YinPitchDetector`), note tracking (`NoteStateMachine`), MIDI helpers, and the DSP kernel.
+- `TracerExtension/DSP/`: realtime pitch detection (`YinPitchDetector`), note tracking (`NoteStateMachine`, `NoteTracer`), the recorded timeline (`TimelineAudio`), the edit model (`EditModel`), PSOLA playback (`PsolaRenderer`), MIDI helpers, and the DSP kernel. Everything here except the kernel builds without Apple frameworks, so `make test` can cover it.
+- `TracerExtension/Editor/`: the main-thread note model, saving and MIDI export.
 - `TracerExtension/Parameters/`: parameter addresses and the Swift parameter tree.
 - `TracerExtension/UI/`: the plugin's SwiftUI views.
 - `TracerExtension/Common/`: AU plumbing (audio unit, buffered bus, view controller, parameter UI helpers).
-- `TracerApp/`: the standalone host, with an audio engine harness and a virtual MIDI output.
+- `TracerApp/`: the standalone host, with an audio engine harness, a small record/play transport, the plugin's view and a virtual MIDI output.
+- `Tests/`: plain C++ unit tests for the DSP.
 - `project.yml`: source of truth for targets and build settings. The `.xcodeproj` is generated from it.

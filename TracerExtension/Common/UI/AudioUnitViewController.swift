@@ -18,6 +18,8 @@ public class AudioUnitViewController: AUViewController, AUAudioUnitFactory {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        // Room for the piano roll; hosts may resize from here.
+        preferredContentSize = NSSize(width: 900, height: 560)
 
         // Accessing the `audioUnit` parameter prompts the AU to be created via createAudioUnit(with:)
         guard let audioUnit = self.audioUnit else {
@@ -69,10 +71,12 @@ public class AudioUnitViewController: AUViewController, AUAudioUnitFactory {
         }
 
         guard let observableParameterTree = audioUnit.observableParameterTree,
-              let rawParameterTree = audioUnit.parameterTree else {
+              let rawParameterTree = audioUnit.parameterTree,
+              let tracerUnit = audioUnit as? TracerAudioUnit else {
             return
         }
-        let content = TracerMainView(parameterTree: observableParameterTree, rawParameterTree: rawParameterTree)
+        let content = TracerMainView(parameterTree: observableParameterTree, rawParameterTree: rawParameterTree,
+                                     editor: tracerUnit.editor)
         let host = HostingController(rootView: content)
         self.addChild(host)
         host.view.frame = self.view.bounds

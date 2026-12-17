@@ -1,15 +1,69 @@
 import AVFoundation
+import AppKit
 import AudioToolbox
 
+/// Hosts Tracer in an AVAudioEngine with the mic as input, a small
+/// record/play transport, and Tracer's own editor view.
 @MainActor
 final class AudioEngineHarness: ObservableObject {
+    enum TransportState { case stopped, recording, playing }
+
     @Published private(set) var isRunning = false
-    @Published private(set) var events: [DetectedNoteEvent] = []
+    @Published private(set) var transportState: TransportState = .stopped
+    /// Length of the last recording, in samples; Play loops over it.
+    @Published private(set) var recordedLength: Double = 0
+    @Published private(set) var pluginView: NSViewController?
     @Published private(set) var lastError: String?
 
     private let engine = AVAudioEngine()
     private var tracerUnit: AVAudioUnit?
+    private let transport = HarnessTransport()
     private let virtualMIDIOutput = VirtualMIDIOutput(name: "Tracer")
+
+    // Mirrors TracerParameterAddress in the extension.
+    private static let modeAddress: AUParameterAddress = 6
+
+    /// Records the mic onto the timeline from the top. Output stays muted so the mic can't feed back.
+    func record() async {
+        await start()
+        guard isRunning else { return }
+        setMode(0)
+        engine.mainMixerNode.outputVolume = 0
+        transport.start()
+        transportState = .recording
+    }
+
+    /// Plays the edited recording in a loop.
+    func play() async {
+        await start()
+        guard isRunning, recordedLength > 0 else { return }
+        setMode(1)
+        engine.mainMixerNode.outputVolume = 1
+        transport.start(loopLength: recordedLength)
+        transportState = .playing
+    }
+
+    func stopTransport() {
+        let ran = transport.stop()
+        if transportState == .recording {
+            recordedLength = ran
+        }
+        engine.mainMixerNode.outputVolume = 0
+        transportState = .stopped
+    }
+
+    private func setMode(_ value: AUValue) {
+        tracerUnit?.auAudioUnit.parameterTree?.parameter(withAddress: Self.modeAddress)?.value = value
+    }
+
+    /// Loads Tracer and its view without starting audio.
+    func load() async {
+        do {
+            _ = try await resolveTracerUnit()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
 
     func start() async {
         guard !isRunning else { return }
@@ -37,6 +91,7 @@ final class AudioEngineHarness: ObservableObject {
 
     func stop() {
         guard isRunning else { return }
+        stopTransport()
         engine.stop()
         if let tracerUnit {
             engine.disconnectNodeInput(tracerUnit)
@@ -69,7 +124,11 @@ final class AudioEngineHarness: ObservableObject {
 
         engine.attach(unit)
         setUpMIDIOutput(on: unit)
+        transport.install(on: unit.auAudioUnit)
         tracerUnit = unit
+        pluginView = await withCheckedContinuation { continuation in
+            unit.auAudioUnit.requestViewController { continuation.resume(returning: $0) }
+        }
         return unit
     }
 
@@ -86,11 +145,6 @@ final class AudioEngineHarness: ObservableObject {
 
     private func handleMIDI(bytes: [UInt8]) {
         virtualMIDIOutput.send(bytes)
-        guard let event = DetectedNoteEvent(midiBytes: bytes) else { return }
-        events.append(event)
-        if events.count > 200 {
-            events.removeFirst(events.count - 200)
-        }
     }
 }
 

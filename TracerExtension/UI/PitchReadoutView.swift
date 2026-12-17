@@ -17,7 +17,7 @@ struct PitchReadoutView: View {
     var body: some View {
         VStack(spacing: 8) {
             Text(noteActive ? noteName(for: detectedNote) : "—")
-                .font(.system(size: 44, weight: .medium))
+                .font(.system(size: 28, weight: .medium))
                 .contentTransition(.numericText())
             Text(noteActive ? String(format: "%.1f Hz", detectedFrequency) : "No pitch detected")
                 .font(.system(size: 11).monospacedDigit())

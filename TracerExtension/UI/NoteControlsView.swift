@@ -1,0 +1,43 @@
+import SwiftUI
+import VoltaNative
+
+/// Knobs for the selected notes. Each knob shows the first selected note's
+/// value and sets it on every selected note.
+struct NoteControlsView: View {
+    @ObservedObject var editor: TracerEditor
+
+    private static let percent = KnobSpec(range: 0...1, defaultValue: 0, step: 0.01, displayScale: 100, unitSuffix: "%")
+    private static let gain = KnobSpec(range: -24...12, defaultValue: 0, step: 0.5, unitSuffix: " dB", showsSign: true)
+    private static let formant = KnobSpec(range: -12...12, defaultValue: 0, step: 0.5, unitSuffix: " st", showsSign: true)
+
+    var body: some View {
+        if let first = editor.selectedNotes.first {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(editor.selection.count == 1 ? TracedNote.name(ofPitch: first.pitch) : "\(editor.selection.count) notes")
+                        .font(.system(size: 13, weight: .medium))
+                    Text(String(format: "Sung %@", TracedNote.name(ofPitch: first.center)))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(width: 88, alignment: .leading)
+                knob("Pitch Center", spec: Self.percent, value: first.centerAmount) { $0.centerAmount = $1 }
+                knob("Pitch Drift", spec: Self.percent, value: first.driftAmount) { $0.driftAmount = $1 }
+                knob("Gain", spec: Self.gain, value: first.gainDb) { $0.gainDb = $1 }
+                knob("Formant", spec: Self.formant, value: first.formantSemitones) { $0.formantSemitones = $1 }
+            }
+        } else {
+            Text("Select notes to adjust them. Drag to move, drag an edge to stretch, double-click to split.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func knob(_ label: String, spec: KnobSpec, value: Double,
+                      apply: @escaping (inout TracedNote, Double) -> Void) -> some View {
+        VoltaKnob(label, spec: spec, value: Binding(
+            get: { value },
+            set: { newValue in editor.updateSelected { apply(&$0, newValue) } }
+        ))
+    }
+}

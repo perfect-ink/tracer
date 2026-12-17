@@ -5,49 +5,69 @@ struct ContentView: View {
     @StateObject private var harness = AudioEngineHarness()
 
     var body: some View {
-        VStack(spacing: 16) {
-            Text("Tracer")
-                .font(.system(size: 20, weight: .semibold))
-            Text("Sing or play a single note into the mic; Tracer emits the detected pitch as MIDI below.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Text("Also available system-wide as MIDI source \u{201C}Tracer\u{201D} — select it as a MIDI input in Logic, GarageBand, Ableton, etc.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+        VStack(spacing: 0) {
+            transportBar
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            VoltaDivider()
+            if let pluginView = harness.pluginView {
+                PluginViewHost(controller: pluginView)
+            } else {
+                VoltaSpinner()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 900, minHeight: 600)
+        .voltaControls()
+        .task { await harness.load() }
+    }
 
-            Button(harness.isRunning ? "Stop" : "Start") {
-                Task {
-                    if harness.isRunning {
-                        harness.stop()
-                    } else {
-                        await harness.start()
-                    }
-                }
+    private var transportBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                Task { await harness.record() }
+            } label: {
+                Label("Record", systemImage: "record.circle")
+            }
+            .disabled(harness.transportState != .stopped)
+            .help("Record the mic from the top. Use headphones to hear playback.")
+
+            Button {
+                Task { await harness.play() }
+            } label: {
+                Label("Play", systemImage: "play.fill")
+            }
+            .disabled(harness.transportState != .stopped || harness.recordedLength == 0)
+            .help("Play the edited recording in a loop")
+
+            Button {
+                harness.stopTransport()
+            } label: {
+                Label("Stop", systemImage: "stop.fill")
             }
             .buttonStyle(.voltaProminent)
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(.space, modifiers: [])
+            .disabled(harness.transportState == .stopped)
+
+            Spacer()
 
             if let lastError = harness.lastError {
                 Text(lastError)
                     .foregroundStyle(.red)
                     .font(.caption)
+            } else {
+                Text("Also a system MIDI source named \u{201C}Tracer\u{201D}.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-
-            VoltaDivider()
-
-            VoltaSectionLabel("Recent MIDI events")
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            List(harness.events.reversed()) { event in
-                Text(event.description)
-                    .font(.system(size: 11, design: .monospaced))
-            }
-            .frame(minHeight: 200)
         }
-        .padding()
-        .frame(minWidth: 420, minHeight: 480)
-        .voltaControls()
     }
+}
+
+/// Shows the Audio Unit's own editor view inside the app.
+private struct PluginViewHost: NSViewControllerRepresentable {
+    let controller: NSViewController
+
+    func makeNSViewController(context: Context) -> NSViewController { controller }
+    func updateNSViewController(_ controller: NSViewController, context: Context) {}
 }
