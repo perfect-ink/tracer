@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import AudioToolbox
+import CoreAudioKit
 
 /// Hosts Tracer in an AVAudioEngine with the mic as input, a small
 /// record/play transport, and Tracer's own editor view.
