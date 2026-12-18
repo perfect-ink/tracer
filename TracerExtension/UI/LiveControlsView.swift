@@ -1,0 +1,114 @@
+import AudioToolbox
+import SwiftUI
+import VoltaNative
+
+/// Live mode: key and scale, the notes they allow, and the correction knobs.
+/// Every control is an AU parameter, so hosts can automate and save them.
+struct LiveControlsView: View {
+    var live: ObservableAUParameterGroup
+    @ObservedObject var key: ObservableAUParameter
+    @ObservedObject var scale: ObservableAUParameter
+    @ObservedObject var editor: TracerEditor
+
+    @MainActor
+    init(parameterTree: ObservableAUParameterGroup, editor: TracerEditor) {
+        live = parameterTree.live
+        key = live.key
+        scale = live.scale
+        self.editor = editor
+    }
+
+    private var scaleNotes: ObservableAUParameterGroup { live.scaleNotes }
+    private var isCustom: Bool { Int(scale.value.rounded()) == LiveScaleNames.customIndex }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 20) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    VoltaSelect("Key", options: LiveScaleNames.notes.enumerated().map { VoltaOption($1, value: $0) },
+                                selection: indexBinding(key))
+                        .frame(width: 72)
+                    VoltaSelect("Scale", options: LiveScaleNames.scales.enumerated().map { VoltaOption($1, value: $0) },
+                                selection: indexBinding(scale))
+                        .frame(width: 160)
+                    ParameterToggle(param: live.lowLatency)
+                        .toggleStyle(.voltaSwitch)
+                        .help("Reacts sooner, but can't follow pitches below about 190 Hz")
+                }
+                noteRow
+            }
+            ParameterKnob(param: live.retuneSpeed)
+            ParameterKnob(param: live.humanize)
+            ParameterKnob(param: live.formant)
+        }
+    }
+
+    /// The 12 notes, lit where the key and scale allow them. Clicking a note
+    /// turns the current scale into a Custom one with that note switched.
+    private var noteRow: some View {
+        let mask = isCustom ? nil : editor.scalePitchClasses(key: Int(key.value.rounded()), scale: Int(scale.value.rounded()))
+        return HStack(spacing: 2) {
+            ForEach(0..<12, id: \.self) { pitchClass in
+                ScaleNoteButton(param: scaleNotes.children[LiveScaleNames.noteIdentifier(pitchClass)] as! ObservableAUParameter,
+                                title: LiveScaleNames.notes[pitchClass],
+                                presetOn: mask.map { $0 & (1 << pitchClass) != 0 }) {
+                    toggle(pitchClass, presetMask: mask)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Scale notes")
+    }
+
+    private func toggle(_ pitchClass: Int, presetMask: UInt16?) {
+        if let presetMask {
+            for note in 0..<12 {
+                param(note).value = presetMask & (1 << note) != 0 ? 1 : 0
+            }
+            scale.value = AUValue(LiveScaleNames.customIndex)
+        }
+        let note = param(pitchClass)
+        note.value = note.value >= 0.5 ? 0 : 1
+    }
+
+    private func param(_ pitchClass: Int) -> ObservableAUParameter {
+        scaleNotes.children[LiveScaleNames.noteIdentifier(pitchClass)] as! ObservableAUParameter
+    }
+
+    private func indexBinding(_ param: ObservableAUParameter) -> Binding<Int> {
+        Binding(get: { Int(param.value.rounded()) }, set: { param.value = AUValue($0) })
+    }
+}
+
+/// One note of the scale row: filled with the accent when the note is allowed.
+private struct ScaleNoteButton: View {
+    @ObservedObject var param: ObservableAUParameter
+    let title: String
+    /// The preset scale's answer; nil for Custom, which reads the parameter.
+    let presetOn: Bool?
+    let action: () -> Void
+
+    @Environment(\.voltaAccent) private var accent
+    @Environment(\.voltaPalette) private var palette
+    @State private var hovering = false
+
+    var body: some View {
+        let isOn = presetOn ?? (param.value >= 0.5)
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(isOn ? Color.white : (hovering ? palette.text : palette.secondary))
+                .frame(width: 24, height: 22)
+                .background(RoundedRectangle(cornerRadius: 4)
+                    .fill(isOn ? accent.opacity(hovering ? 0.85 : 1) : palette.text.opacity(hovering ? 0.08 : 0.04)))
+                .contentShape(RoundedRectangle(cornerRadius: 4))
+                .textSelection(.disabled)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(VoltaDesign.animation, value: hovering)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .help(isOn ? "\(title) is in the scale" : "\(title) is left out")
+    }
+}

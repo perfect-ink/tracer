@@ -11,10 +11,12 @@
 #include <vector>
 
 #include "EditModel.hpp"
+#include "LiveCorrector.hpp"
 #include "MidiMath.hpp"
 #include "NoteStateMachine.hpp"
 #include "NoteTracer.hpp"
 #include "PsolaRenderer.hpp"
+#include "Scale.hpp"
 #include "TimelineAudio.hpp"
 #include "TracerParameterAddresses.h"
 #include "YinPitchDetector.hpp"
@@ -80,13 +82,16 @@ struct TracerEditorState {
  TracerDSPKernel
  As a non-ObjC class, this is safe to use from the render thread.
 
- Two modes:
+ Three modes:
  - Record: passes audio through, emits MIDI for the detected monophonic
    pitch (as before), and while the host transport runs, records the audio,
    its pitch curve and the traced notes on the host timeline.
  - Play: while the transport runs, replaces the recorded parts of the
    timeline with the recording re-rendered through the person's note edits
    (PsolaRenderer), and plays the edited notes as MIDI.
+ - Live: corrects the incoming vocal in real time to the chosen key and
+   scale (LiveCorrector), Auto-Tune style, at a fixed latency the AU reports
+   to the host. Record and Play have no latency.
  */
 class TracerDSPKernel {
 public:
@@ -95,7 +100,7 @@ public:
     // NoteStateMachine confirms a note on its second matching hop.
     static constexpr int kConfirmHops = 1;
 
-    enum Mode { ModeRecord = 0, ModePlay = 1 };
+    enum Mode { ModeRecord = 0, ModePlay = 1, ModeLive = 2 };
 
     TracerDSPKernel() : mEditor(std::make_shared<TracerEditorState>()) {
         mNoteTracer.setQueue(&mEditor->events);
@@ -113,6 +118,11 @@ public:
         mPitchDetector.prepare(inSampleRate, kWindowSize);
         mNoteStateMachine.reset();
         mRenderer.prepare(inSampleRate, (int)std::max<AUAudioFrameCount>(mMaxFramesToRender, 4096));
+        // Both live correctors are prepared up front so switching the
+        // low-latency setting never allocates on the render thread.
+        mLive.prepare(inSampleRate, (int)std::max<AUAudioFrameCount>(mMaxFramesToRender, 4096), false);
+        mLiveLowLatency.prepare(inSampleRate, (int)std::max<AUAudioFrameCount>(mMaxFramesToRender, 4096), true);
+        mLiveRunning = nullptr;
         mSegmentOpen = false;
         mPlayingNote = -1;
 
@@ -140,7 +150,31 @@ public:
                 mPitchBendEnable = value >= 0.5f;
                 break;
             case TracerParameterAddress::mode:
-                mMode = value >= 0.5f ? ModePlay : ModeRecord;
+                mMode = (Mode)std::clamp((int)std::lround(value), (int)ModeRecord, (int)ModeLive);
+                break;
+            case TracerParameterAddress::liveKey:
+                mLiveKey = std::clamp((int)std::lround(value), 0, 11);
+                break;
+            case TracerParameterAddress::liveScale:
+                mLiveScale = std::clamp((int)std::lround(value), 0, (int)scale::kScaleTypeCount - 1);
+                break;
+            case TracerParameterAddress::retuneSpeed:
+                mLiveSettings.retuneMs = std::max(0.0f, value);
+                break;
+            case TracerParameterAddress::humanize:
+                mLiveSettings.humanize = std::clamp(value / 100.0f, 0.0f, 1.0f);
+                break;
+            case TracerParameterAddress::formant:
+                mLiveSettings.formantSemitones = value;
+                break;
+            case TracerParameterAddress::lowLatency:
+                mLowLatency = value >= 0.5f;
+                break;
+            default:
+                if (int pitchClass = scaleNoteIndex(address); pitchClass >= 0) {
+                    const auto bit = (uint16_t)(1u << pitchClass);
+                    mCustomScale = value >= 0.5f ? (uint16_t)(mCustomScale | bit) : (uint16_t)(mCustomScale & ~bit);
+                }
                 break;
         }
     }
@@ -161,9 +195,44 @@ public:
                 return mMeterFrequency;
             case TracerParameterAddress::noteActive:
                 return mMeterNoteActive;
+            case TracerParameterAddress::liveKey:
+                return (AUValue)mLiveKey;
+            case TracerParameterAddress::liveScale:
+                return (AUValue)mLiveScale;
+            case TracerParameterAddress::retuneSpeed:
+                return (AUValue)mLiveSettings.retuneMs;
+            case TracerParameterAddress::humanize:
+                return (AUValue)(mLiveSettings.humanize * 100.0);
+            case TracerParameterAddress::formant:
+                return (AUValue)mLiveSettings.formantSemitones;
+            case TracerParameterAddress::lowLatency:
+                return mLowLatency ? 1.0f : 0.0f;
             default:
+                if (int pitchClass = scaleNoteIndex(address); pitchClass >= 0) {
+                    return (mCustomScale >> pitchClass) & 1u ? 1.0f : 0.0f;
+                }
                 return 0.f;
         }
+    }
+
+    // The scale-note parameters are 12 consecutive addresses, C first.
+    static int scaleNoteIndex(AUParameterAddress address) {
+        const auto first = (AUParameterAddress)TracerParameterAddress::scaleNoteC;
+        return address >= first && address < first + 12 ? (int)(address - first) : -1;
+    }
+
+    // The pitch classes (bit 0 = C) a key and scale allow, for the UI's
+    // note row. Custom uses the scale-note parameters.
+    uint16_t scalePitchClasses(int32_t key, int32_t scaleType) const {
+        return scale::pitchClassMask(key, scaleType, mCustomScale);
+    }
+
+    // Samples of delay the current mode adds; the AU reports it to the host.
+    int32_t latencySamples() const {
+        if (mMode != ModeLive) {
+            return 0;
+        }
+        return (mLowLatency ? mLiveLowLatency : mLive).latencySamples();
     }
 
     // MARK: - Max Frames
@@ -281,6 +350,14 @@ public:
         const int64_t timeline = mCycleTimeline + (int64_t)(bufferStartTime - mCycleSampleTime);
         const bool rolling = mTransportMoving && !mBypassed;
 
+        if (mMode == ModeLive) {
+            closeRecording();
+            stopPlaybackNote(bufferStartTime);
+            processLive(input, output, frameCount);
+            return;
+        }
+        mLiveRunning = nullptr;
+
         if (mMode == ModePlay) {
             closeRecording();
             if (rolling) {
@@ -379,6 +456,28 @@ private:
         mEditor->events.push(event);
     }
 
+    // MARK: Live correction
+
+    void processLive(const float* input, float* output, AUAudioFrameCount frameCount) {
+        LiveCorrector* corrector = mLowLatency ? &mLiveLowLatency : &mLive;
+        if (corrector != mLiveRunning) {
+            corrector->reset();
+            mLiveRunning = corrector;
+        }
+        LiveCorrector::Settings settings = mLiveSettings;
+        settings.scaleMask = scale::pitchClassMask(mLiveKey, mLiveScale, mCustomScale);
+        settings.gateDb = mGateThresholdDb;
+        settings.sensitivity = mSensitivity;
+        corrector->setSettings(settings);
+
+        corrector->process(input, output, (int)frameCount, mBypassed);
+
+        const double pitch = corrector->detectedPitch();
+        const bool active = pitch > 0.0 && !mBypassed;
+        updateMeters(active, active ? (int)std::lround(corrector->targetNote()) : -1,
+                     active ? (float)midiToFrequency(pitch) : 0.0f);
+    }
+
     // MARK: Playback MIDI
 
     void emitPlaybackMidi(const EditSnapshot& edits, int64_t timeline, AUEventSampleTime bufferStartTime, AUAudioFrameCount frameCount) {
@@ -406,7 +505,7 @@ private:
                 stopPlaybackNote(offsetOf(note.start));
                 sendMidi(offsetOf(note.start), 0x90, (uint8_t)midiNote, (uint8_t)std::clamp((int)note.velocity, 1, 127));
                 mPlayingNote = midiNote;
-                updateMeters(true, midiNote, (float)midiNoteToFrequency(note.pitch));
+                updateMeters(true, midiNote, (float)midiToFrequency(note.pitch));
             }
             if (note.end < to && mPlayingNote == midiNote) {
                 stopPlaybackNote(offsetOf(note.end));
@@ -430,8 +529,6 @@ private:
         uint8_t bytes[3] = {status, (uint8_t)(data1 & 0x7F), (uint8_t)(data2 & 0x7F)};
         mMIDIOutputEventBlock(time, 0, 3, bytes);
     }
-
-    static double midiNoteToFrequency(double note) { return 440.0 * std::pow(2.0, (note - 69.0) / 12.0); }
 
     // MARK: Analysis
 
@@ -520,6 +617,15 @@ private:
     float mMeterNoteActive = 0.0f;
 
     Mode mMode = ModeRecord;
+
+    LiveCorrector mLive;
+    LiveCorrector mLiveLowLatency;
+    LiveCorrector* mLiveRunning = nullptr;
+    LiveCorrector::Settings mLiveSettings;
+    int mLiveKey = 0;
+    int mLiveScale = scale::Chromatic;
+    uint16_t mCustomScale = scale::kAllNotes;
+    bool mLowLatency = false;
     std::shared_ptr<TracerEditorState> mEditor;
     NoteTracer mNoteTracer;
     PsolaRenderer mRenderer;

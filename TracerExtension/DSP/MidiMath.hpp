@@ -8,6 +8,10 @@ inline double frequencyToMidiNoteFloat(double frequencyHz) {
     return 69.0 + 12.0 * std::log2(frequencyHz / 440.0);
 }
 
+inline double midiToFrequency(double note) {
+    return 440.0 * std::pow(2.0, (note - 69.0) / 12.0);
+}
+
 inline int frequencyToMidiNote(double frequencyHz) {
     double note = std::round(frequencyToMidiNoteFloat(frequencyHz));
     return (int)std::clamp(note, 0.0, 127.0);

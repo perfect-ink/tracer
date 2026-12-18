@@ -48,7 +48,6 @@ private:
     };
 
     Target targetAt(const EditSnapshot& edits, double outputSeconds, float sungPitch) const;
-    int64_t findPeak(const TimelineAudio& audio, int64_t lo, int64_t hi);
 
     double mSampleRate = 44100.0;
     int mMaxFrames = 0;

@@ -24,6 +24,11 @@ struct ParameterKnob: View {
             return KnobSpec(range: range, defaultValue: Double(param.defaultValue), step: 1, unitSuffix: " dB")
         case .percent:
             return KnobSpec(range: range, defaultValue: Double(param.defaultValue), step: 1, unitSuffix: "%")
+        case .milliseconds:
+            return KnobSpec(range: range, defaultValue: Double(param.defaultValue), step: 1, unitSuffix: " ms")
+        case .relativeSemiTones:
+            return KnobSpec(range: range, defaultValue: Double(param.defaultValue), step: 0.5, unitSuffix: " st",
+                            showsSign: true)
         case .hertz:
             return KnobSpec(range: range, defaultValue: Double(param.defaultValue), step: step, unitSuffix: " Hz")
         case .midiNoteNumber:

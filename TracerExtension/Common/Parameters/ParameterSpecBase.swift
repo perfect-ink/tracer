@@ -27,6 +27,13 @@ public struct ParameterGroupSpec: NodeSpec {
         self.name = name
         self.children = children()
     }
+
+    /// For groups whose children are generated, such as one parameter per note.
+    init(identifier: String, name: String, children: [NodeSpec]) {
+        self.identifier = ParameterGroupSpec.validateID(identifier)
+        self.name = name
+        self.children = children
+    }
 }
 
 public struct ParameterTreeSpec: NodeSpec {

@@ -1,6 +1,19 @@
 import Foundation
 import AudioToolbox
 
+/// Names for the live-correction key and scale parameters. The scale order
+/// matches `scale::ScaleType` in Scale.hpp; append new scales at the end so
+/// saved presets keep their meaning.
+enum LiveScaleNames {
+    static let notes = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
+    static let scales = ["Chromatic", "Major", "Minor", "Harmonic Minor", "Dorian", "Phrygian", "Lydian",
+                         "Mixolydian", "Locrian", "Major Pentatonic", "Minor Pentatonic", "Blues", "Custom"]
+    static let customIndex = scales.count - 1
+
+    /// The identifier of the Custom scale's on/off parameter for one pitch class (0 = C).
+    static func noteIdentifier(_ pitchClass: Int) -> String { "scaleNote\(pitchClass)" }
+}
+
 let TracerParameterSpecs = ParameterTreeSpec {
     ParameterGroupSpec(identifier: "global", name: "Global") {
         ParameterSpec(
@@ -24,9 +37,9 @@ let TracerParameterSpecs = ParameterTreeSpec {
             identifier: "mode",
             name: "Mode",
             units: .indexed,
-            valueRange: 0.0...1.0,
+            valueRange: 0.0...2.0,
             defaultValue: 0.0,
-            valueStrings: ["Record", "Play"]
+            valueStrings: ["Record", "Play", "Live"]
         )
         ParameterSpec(
             address: .pitchBendEnable,
@@ -36,6 +49,68 @@ let TracerParameterSpecs = ParameterTreeSpec {
             valueRange: 0.0...1.0,
             defaultValue: 1.0
         )
+    }
+    ParameterGroupSpec(identifier: "live", name: "Live Correction") {
+        ParameterSpec(
+            address: .liveKey,
+            identifier: "key",
+            name: "Key",
+            units: .indexed,
+            valueRange: 0.0...11.0,
+            defaultValue: 0.0,
+            valueStrings: LiveScaleNames.notes
+        )
+        ParameterSpec(
+            address: .liveScale,
+            identifier: "scale",
+            name: "Scale",
+            units: .indexed,
+            valueRange: 0.0...AUValue(LiveScaleNames.scales.count - 1),
+            defaultValue: 0.0,
+            valueStrings: LiveScaleNames.scales
+        )
+        ParameterSpec(
+            address: .retuneSpeed,
+            identifier: "retuneSpeed",
+            name: "Retune Speed",
+            units: .milliseconds,
+            valueRange: 0.0...400.0,
+            defaultValue: 20.0
+        )
+        ParameterSpec(
+            address: .humanize,
+            identifier: "humanize",
+            name: "Humanize",
+            units: .percent,
+            valueRange: 0.0...100.0,
+            defaultValue: 0.0
+        )
+        ParameterSpec(
+            address: .formant,
+            identifier: "formant",
+            name: "Formant",
+            units: .relativeSemiTones,
+            valueRange: -12.0...12.0,
+            defaultValue: 0.0
+        )
+        ParameterSpec(
+            address: .lowLatency,
+            identifier: "lowLatency",
+            name: "Low Latency",
+            units: .boolean,
+            valueRange: 0.0...1.0,
+            defaultValue: 0.0
+        )
+        ParameterGroupSpec(identifier: "scaleNotes", name: "Custom Scale", children: (0..<12).map { pitchClass in
+            ParameterSpec(
+                address: TracerParameterAddress.scaleNoteC.rawValue + AUParameterAddress(pitchClass),
+                identifier: LiveScaleNames.noteIdentifier(pitchClass),
+                name: LiveScaleNames.notes[pitchClass],
+                units: .boolean,
+                valueRange: 0.0...1.0,
+                defaultValue: 1.0
+            )
+        })
     }
     ParameterGroupSpec(identifier: "meters", name: "Meters") {
         ParameterSpec(

@@ -37,7 +37,7 @@ DSP_TESTS := $(BUILD_DIR)/tests/TracerDSPTests
 
 test: ## Build and run the DSP unit tests (plain C++, no Xcode needed)
 	@mkdir -p $(BUILD_DIR)/tests
-	$(CXX) -std=c++20 -O2 -Wall -Wextra -ITracerExtension/DSP Tests/TracerDSPTests.cpp TracerExtension/DSP/PsolaRenderer.cpp TracerExtension/DSP/YinPitchDetector.cpp -o $(DSP_TESTS)
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -ITracerExtension/DSP Tests/TracerDSPTests.cpp TracerExtension/DSP/PsolaRenderer.cpp TracerExtension/DSP/LiveCorrector.cpp TracerExtension/DSP/YinPitchDetector.cpp -o $(DSP_TESTS)
 	./$(DSP_TESTS)
 
 clean: ## Remove build/

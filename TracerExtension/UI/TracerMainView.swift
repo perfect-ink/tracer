@@ -81,7 +81,7 @@ struct TracerMainView: View {
     }
 }
 
-/// Record or Play, bound to the Mode parameter so hosts can automate it.
+/// Record, Play or Live, bound to the Mode parameter so hosts can automate it.
 private struct ModePicker: View {
     @ObservedObject var param: ObservableAUParameter
 
@@ -89,6 +89,7 @@ private struct ModePicker: View {
         VoltaSegmentedControl("Mode", options: [
             VoltaOption("Record", value: 0, symbol: "record.circle"),
             VoltaOption("Play", value: 1, symbol: "play.fill"),
+            VoltaOption("Live", value: 2, symbol: "waveform"),
         ], selection: Binding(
             get: { Int(param.value.rounded()) },
             set: { param.value = AUValue($0) }
@@ -96,17 +97,21 @@ private struct ModePicker: View {
     }
 }
 
-/// Detection controls while recording; the selected notes' controls while playing.
+/// Detection controls while recording, the selected notes' controls while
+/// playing, and the correction controls in Live mode.
 private struct ModeControls: View {
     @ObservedObject var mode: ObservableAUParameter
     var parameterTree: ObservableAUParameterGroup
     @ObservedObject var editor: TracerEditor
 
     var body: some View {
-        if mode.value < 0.5 {
+        switch Int(mode.value.rounded()) {
+        case 0:
             ParameterControlsView(parameterTree: parameterTree)
-        } else {
+        case 1:
             NoteControlsView(editor: editor)
+        default:
+            LiveControlsView(parameterTree: parameterTree, editor: editor)
         }
     }
 }

@@ -260,6 +260,11 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         return (firstSeconds, hopSeconds, values)
     }
 
+    /// The pitch classes (bit 0 = C) a key and scale allow, for Live mode's note row.
+    func scalePitchClasses(key: Int, scale: Int) -> UInt16 {
+        audioUnit?.kernel.scalePitchClasses(Int32(key), Int32(scale)) ?? 0x0FFF
+    }
+
     var hostTempo: Double { audioUnit?.kernel.hostTempo() ?? 120 }
 
     func midiFileData() -> Data {

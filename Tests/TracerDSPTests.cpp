@@ -1,11 +1,13 @@
 // Unit tests for Tracer's platform-free DSP: the timeline recording, the edit
-// model, note tracing and the PSOLA playback renderer. Plain C++20 with no
+// model, note tracing, the PSOLA playback renderer, scales and live correction. Plain C++20 with no
 // framework, so they build anywhere with a compiler: `make test`.
 
 #include "EditModel.hpp"
+#include "LiveCorrector.hpp"
 #include "NoteStateMachine.hpp"
 #include "NoteTracer.hpp"
 #include "PsolaRenderer.hpp"
+#include "Scale.hpp"
 #include "TimelineAudio.hpp"
 #include "YinPitchDetector.hpp"
 
@@ -254,6 +256,105 @@ void testRendererPassThrough() {
     check(near(out[(size_t)(0.8 * kRate)], 0.25f, 1e-6), "outside the recording, the live input passes through");
 }
 
+void testScale() {
+    using namespace scale;
+    check(pitchClassMask(0, Major, 0) == 0b101010110101, "C major allows C D E F G A B");
+    check(pitchClassMask(2, Major, 0) == 0b101011010110, "D major allows C# and F#, not C or F");
+    check(pitchClassMask(9, Minor, 0) == pitchClassMask(0, Major, 0), "A minor has the notes of C major");
+    check(pitchClassMask(5, Custom, 0b1001) == 0b1001, "a custom scale ignores the key");
+
+    const uint16_t cMajor = pitchClassMask(0, Major, 0);
+    check(nearestNote(60.3, kAllNotes) == 60.0, "chromatic snaps to the nearest semitone");
+    check(nearestNote(61.2, cMajor) == 62.0, "C#+20 cents snaps up to D in C major");
+    check(nearestNote(61.0, cMajor) == 60.0, "a tie between two scale notes goes to the lower one");
+    check(nearestNote(66.4, pitchClassMask(0, MajorPentatonic, 0)) == 67.0, "pentatonic skips F, so F# goes to G");
+    check(nearestNote(61.3, 0) == 61.3, "an empty custom scale leaves the pitch alone");
+}
+
+// Feeds a harmonic tone through a LiveCorrector in 256-sample blocks.
+std::vector<float> correctTone(LiveCorrector& corrector, double note, double seconds) {
+    const auto count = (size_t)(seconds * kRate);
+    std::vector<float> input(count), output(count, 0.0f);
+    const double hz = midiToHz(note);
+    for (size_t i = 0; i < count; ++i) {
+        double phase = 2.0 * M_PI * hz * (double)i / kRate;
+        input[i] = (float)(0.4 * std::sin(phase) + 0.2 * std::sin(2.0 * phase) + 0.1 * std::sin(3.0 * phase));
+    }
+    for (size_t at = 0; at < count; at += 256) {
+        int frames = (int)std::min<size_t>(256, count - at);
+        corrector.process(input.data() + at, output.data() + at, frames, false);
+    }
+    return output;
+}
+
+double cents(double hz, double note) { return 1200.0 * std::log2(hz / midiToHz(note)); }
+
+void testLiveCorrection() {
+    LiveCorrector corrector;
+    corrector.prepare(kRate, 512, false);
+    check(corrector.latencySamples() == 1536, "live correction reports 1536 samples of latency");
+
+    LiveCorrector::Settings instant;
+    instant.retuneMs = 0.0;
+    corrector.setSettings(instant);
+    std::vector<float> out = correctTone(corrector, 57.3, 1.0);
+    check(std::fabs(cents(detectHz(out, 0.6), 57.0)) < 5.0, "a note 30 cents sharp comes out on A3 at instant retune");
+    check(near(rms(out, 0.5, 0.9), 0.324, 0.06), "and at the level it was sung");
+    check(near(corrector.detectedPitch(), 57.3, 0.05) && corrector.targetNote() == 57.0, "the meters show the sung and target notes");
+
+    LiveCorrector::Settings inKey = instant;
+    inKey.scaleMask = scale::pitchClassMask(0, scale::Major, 0);
+    corrector.setSettings(inKey);
+    corrector.reset();
+    out = correctTone(corrector, 61.2, 1.0);
+    check(std::fabs(cents(detectHz(out, 0.6), 62.0)) < 5.0, "a note outside C major snaps to the nearest scale note");
+
+    LiveCorrector::Settings slow;
+    slow.retuneMs = 400.0;
+    corrector.setSettings(slow);
+    corrector.reset();
+    out = correctTone(corrector, 57.3, 1.5);
+    check(cents(detectHz(out, 0.1), 57.0) > 15.0, "a slow retune leaves the start of a note mostly as sung");
+    check(std::fabs(cents(detectHz(out, 1.4), 57.0)) < 8.0, "and has pulled it in tune a second later");
+
+    LiveCorrector::Settings humanized = slow;
+    humanized.retuneMs = 0.0;
+    humanized.humanize = 1.0;
+    corrector.setSettings(humanized);
+    corrector.reset();
+    out = correctTone(corrector, 57.3, 1.0);
+    check(std::fabs(cents(detectHz(out, 0.08), 57.0)) < 8.0, "humanize keeps the start of a note fast");
+
+    LiveCorrector::Settings formant = instant;
+    formant.formantSemitones = 4.0;
+    corrector.setSettings(formant);
+    corrector.reset();
+    out = correctTone(corrector, 57.0, 1.0);
+    check(std::fabs(cents(detectHz(out, 0.6), 57.0)) < 8.0, "moving the formants keeps the pitch");
+}
+
+void testLiveLatency() {
+    for (bool lowLatency : {false, true}) {
+        LiveCorrector corrector;
+        corrector.prepare(kRate, 512, lowLatency);
+        std::vector<float> input(4096, 0.0f), output(4096, 0.0f);
+        input[100] = 1.0f;
+        for (size_t at = 0; at < input.size(); at += 256) {
+            corrector.process(input.data() + at, output.data() + at, 256, true);
+        }
+        const size_t expected = 100 + (size_t)corrector.latencySamples();
+        check(output[expected] == 1.0f, lowLatency ? "bypass delays by the low-latency amount (768 samples)"
+                                                   : "bypass delays the input by exactly the reported latency");
+    }
+    LiveCorrector fast;
+    fast.prepare(kRate, 512, true);
+    LiveCorrector::Settings instant;
+    instant.retuneMs = 0.0;
+    fast.setSettings(instant);
+    std::vector<float> out = correctTone(fast, 69.3, 1.0);
+    check(std::fabs(cents(detectHz(out, 0.6), 69.0)) < 5.0, "low-latency mode corrects A4 too");
+}
+
 }  // namespace
 
 int main() {
@@ -265,6 +366,9 @@ int main() {
     testRendererCorrection();
     testRendererTimeStretch();
     testRendererPassThrough();
+    testScale();
+    testLiveCorrection();
+    testLiveLatency();
     std::printf("\n%s (%d failed)\n", failures == 0 ? "All tests passed" : "Tests failed", failures);
     return failures == 0 ? 0 : 1;
 }

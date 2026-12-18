@@ -66,6 +66,13 @@ public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
         }
     }
 
+    /// Live mode corrects the vocal a little behind real time; the host
+    /// compensates by this much. Record and Play add no delay.
+    public override var latency: TimeInterval {
+        let sampleRate = outputBus?.format.sampleRate ?? 44_100
+        return Double(kernel.latencySamples()) / sampleRate
+    }
+
     // MARK: - MIDI
     public override var midiOutputNames: [String] {
         return ["Tracer MIDI Out"]
@@ -141,7 +148,13 @@ public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
     private func setupParameterCallbacks() {
         // implementorValueObserver is called when a parameter changes value.
         parameterTree?.implementorValueObserver = { [weak self] param, value -> Void in
-            self?.kernel.setParameter(param.address, value)
+            guard let self else { return }
+            // Mode and Low Latency change the reported latency; tell the host.
+            let changesLatency = param.address == TracerParameterAddress.mode.rawValue
+                || param.address == TracerParameterAddress.lowLatency.rawValue
+            if changesLatency { self.willChangeValue(forKey: "latency") }
+            self.kernel.setParameter(param.address, value)
+            if changesLatency { self.didChangeValue(forKey: "latency") }
         }
 
         // implementorValueProvider is called when the value needs to be refreshed.

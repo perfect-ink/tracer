@@ -11,6 +11,26 @@ typedef NS_ENUM(AUParameterAddress, TracerParameterAddress) {
     detectedNote = 3,
     detectedFrequency = 4,
     noteActive = 5,
-    // 0 = Record, 1 = Play (see TracerDSPKernel).
-    mode = 6
+    // 0 = Record, 1 = Play, 2 = Live (see TracerDSPKernel).
+    mode = 6,
+    // Live correction.
+    liveKey = 7,
+    liveScale = 8,
+    retuneSpeed = 9,
+    humanize = 10,
+    formant = 11,
+    lowLatency = 12,
+    // The Custom scale's notes, C to B; keep them consecutive.
+    scaleNoteC = 13,
+    scaleNoteCSharp = 14,
+    scaleNoteD = 15,
+    scaleNoteDSharp = 16,
+    scaleNoteE = 17,
+    scaleNoteF = 18,
+    scaleNoteFSharp = 19,
+    scaleNoteG = 20,
+    scaleNoteGSharp = 21,
+    scaleNoteA = 22,
+    scaleNoteASharp = 23,
+    scaleNoteB = 24
 };
