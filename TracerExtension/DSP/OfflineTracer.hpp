@@ -82,7 +82,9 @@ public:
     TraceEvent eventAt(int32_t index) const { return mEvents[(size_t)index]; }
     int64_t firstHop() const { return mFirstHop; }
     int64_t curveCount() const { return (int64_t)mCurve.size(); }
-    const float* curveData() const { return mCurve.data(); }
+    // Read one value at a time: Swift hides methods that return pointers
+    // into the object.
+    float curveAt(int64_t index) const { return mCurve[(size_t)index]; }
 
 private:
     void drain(NoteTracer::EventQueue& queue) {

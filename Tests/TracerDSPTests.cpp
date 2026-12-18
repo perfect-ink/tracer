@@ -389,9 +389,9 @@ void testOfflineTracer() {
         check(events[1].id >= OfflineTracer::kFirstNoteId, "imported note ids can't meet live ones");
     }
     const int64_t midHop = (int64_t)(2.25 * kRate) / TimelineAudio::kHopSize - tracer.firstHop();
-    check(midHop >= 0 && midHop < tracer.curveCount() && near(tracer.curveData()[midHop], 57.0, 0.05), "the pitch curve is filled in");
+    check(midHop >= 0 && midHop < tracer.curveCount() && near(tracer.curveAt(midHop), 57.0, 0.05), "the pitch curve is filled in");
     const int64_t gapHop = (int64_t)(2.6 * kRate) / TimelineAudio::kHopSize - tracer.firstHop();
-    check(tracer.curveData()[gapHop] == 0.0f, "and is unvoiced in the silence");
+    check(tracer.curveAt(gapHop) == 0.0f, "and is unvoiced in the silence");
 }
 
 void testKeyDetection() {

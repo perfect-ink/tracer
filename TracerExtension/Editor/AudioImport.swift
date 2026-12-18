@@ -37,7 +37,7 @@ enum AudioImport {
             tracer.trace(buffer.baseAddress, Int64(buffer.count), sampleRate, 0, gateThresholdDb, sensitivity)
         }
         let events = (0..<tracer.eventCount()).map { tracer.eventAt($0) }
-        let curve = Array(UnsafeBufferPointer(start: tracer.curveData(), count: Int(tracer.curveCount())))
+        let curve = (0..<tracer.curveCount()).map { tracer.curveAt($0) }
         return Take(samples: samples, events: events, firstHop: tracer.firstHop(), curve: curve)
     }
 
