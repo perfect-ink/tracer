@@ -13,6 +13,7 @@ struct TracerMainView: View {
     @State private var exportingMIDI = false
     @State private var confirmingClear = false
     @State private var choosingAudio = false
+    @State private var pendingImport: PendingImport?
     @State private var importing = false
     @State private var importError: String?
 
@@ -35,15 +36,14 @@ struct TracerMainView: View {
         .fileExporter(isPresented: $exportingMIDI, document: MIDIDocument(data: editor.midiFileData()),
                       contentType: .midi, defaultFilename: "Tracer Notes") { _ in }
         .fileImporter(isPresented: $choosingAudio, allowedContentTypes: [.audio]) { result in
-            guard case .success(let url) = result else { return }
-            importing = true
-            Task { @MainActor in
-                do {
-                    try await editor.importAudio(from: url)
-                } catch {
-                    importError = error.localizedDescription
-                }
-                importing = false
+            if case .success(let url) = result { pendingImport = PendingImport(url: url) }
+        }
+        .sheet(item: $pendingImport) { pending in
+            ImportSheet(fileName: pending.url.lastPathComponent, gateDb: editor.recordGateDb) { settings in
+                pendingImport = nil
+                runImport(pending.url, settings: settings)
+            } cancel: {
+                pendingImport = nil
             }
         }
         .alert("Couldn't import the audio", isPresented: Binding(
@@ -96,6 +96,18 @@ struct TracerMainView: View {
                 .frame(width: 120)
             ModeControls(mode: parameterTree.global.mode, parameterTree: parameterTree, editor: editor)
             Spacer()
+        }
+    }
+
+    private func runImport(_ url: URL, settings: ImportSettings) {
+        importing = true
+        Task { @MainActor in
+            do {
+                try await editor.importAudio(from: url, settings: settings)
+            } catch {
+                importError = error.localizedDescription
+            }
+            importing = false
         }
     }
 
@@ -174,4 +186,10 @@ struct MIDIDocument: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
     }
+}
+
+/// A file picked for Import Audio, waiting on the import sheet.
+private struct PendingImport: Identifiable {
+    let url: URL
+    var id: URL { url }
 }

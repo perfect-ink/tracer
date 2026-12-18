@@ -372,7 +372,7 @@ void testOfflineTracer() {
 
     OfflineTracer tracer;
     const int64_t start = (int64_t)(2.0 * kRate);
-    tracer.trace(samples.data(), (int64_t)samples.size(), kRate, start, -40.0f, 0.5f);
+    tracer.trace(samples.data(), (int64_t)samples.size(), kRate, start, TraceOptions{});
 
     std::vector<TraceEvent> events;
     for (int32_t i = 0; i < tracer.eventCount(); ++i) {
@@ -413,6 +413,60 @@ void testKeyDetection() {
     check(keydetect::detect(silence).tonic == -1, "with no notes there is no key");
 }
 
+void testImportOptions() {
+    // Two notes 0.1 s apart.
+    std::vector<float> samples((size_t)(1.1 * kRate), 0.0f);
+    auto tone = [&](double note, double from, double to, double level) {
+        const double hz = midiToHz(note);
+        for (auto i = (size_t)(from * kRate); i < (size_t)(to * kRate); ++i) {
+            samples[i] += (float)(level * std::sin(2.0 * M_PI * hz * (double)i / kRate));
+        }
+    };
+    tone(57.0, 0.0, 0.5, 0.4);
+    tone(60.0, 0.6, 1.1, 0.4);
+
+    auto noteEvents = [](const OfflineTracer& tracer, TraceEvent::Kind kind) {
+        std::vector<TraceEvent> found;
+        for (int32_t i = 0; i < tracer.eventCount(); ++i) {
+            if (tracer.eventAt(i).kind == kind) {
+                found.push_back(tracer.eventAt(i));
+            }
+        }
+        return found;
+    };
+
+    OfflineTracer tracer;
+    tracer.trace(samples.data(), (int64_t)samples.size(), kRate, 0, TraceOptions{});
+    auto ends = noteEvents(tracer, TraceEvent::NoteEnd);
+    auto starts = noteEvents(tracer, TraceEvent::NoteStart);
+    check(ends.size() == 2 && starts.size() == 2 && starts[1].time - ends[0].time > 0.05, "without legato the notes keep their gap");
+
+    TraceOptions legato;
+    legato.legatoSeconds = 0.2;
+    tracer.trace(samples.data(), (int64_t)samples.size(), kRate, 0, legato);
+    ends = noteEvents(tracer, TraceEvent::NoteEnd);
+    starts = noteEvents(tracer, TraceEvent::NoteStart);
+    check(ends.size() == 2 && starts.size() == 2 && ends[0].time == starts[1].time, "legato joins a note to the next one");
+    check(ends.size() == 2 && near(ends[1].time, 1.1, 0.03), "and leaves the last note's end alone");
+
+    // A loud hum under a quiet A3: the low cut lets the detector hear the voice.
+    std::vector<float> humming((size_t)(0.6 * kRate), 0.0f);
+    for (size_t i = 0; i < humming.size(); ++i) {
+        const double t = (double)i / kRate;
+        humming[i] = (float)(0.6 * std::sin(2.0 * M_PI * 60.0 * t) + 0.15 * std::sin(2.0 * M_PI * 220.0 * t));
+    }
+    TraceOptions cut;
+    cut.lowCutHz = 160.0;
+    tracer.trace(humming.data(), (int64_t)humming.size(), kRate, 0, cut);
+    ends = noteEvents(tracer, TraceEvent::NoteEnd);
+    check(ends.size() == 1 && near(ends[0].value, 57.0, 0.1), "a low cut removes hum before tracing");
+
+    TraceOptions loudGate;
+    loudGate.gateThresholdDb = -6.0f;
+    tracer.trace(samples.data(), (int64_t)samples.size(), kRate, 0, loudGate);
+    check(noteEvents(tracer, TraceEvent::NoteStart).empty(), "a gate above the vocal's level traces nothing");
+}
+
 }  // namespace
 
 int main() {
@@ -421,6 +475,7 @@ int main() {
     testExchangeAndQueue();
     testNoteTracer();
     testOfflineTracer();
+    testImportOptions();
     testRendererPitchShift();
     testRendererCorrection();
     testRendererTimeStretch();

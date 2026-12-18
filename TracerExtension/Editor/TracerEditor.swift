@@ -228,16 +228,19 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     /// traced as if it had been recorded there, and its audio plays back with
     /// the edits like a recorded take. Replaces what was recorded there.
     @MainActor
-    func importAudio(from url: URL) async throws {
+    func importAudio(from url: URL, settings: ImportSettings) async throws {
         guard let audioUnit else { return }
         guard !transport.isRecording else { throw AudioImport.Failure.recording }
         let sampleRate = audioUnit.kernel.sampleRate()
-        let gate = audioUnit.kernel.getParameter(TracerParameterAddress.gateThreshold.rawValue)
-        let sensitivity = audioUnit.kernel.getParameter(TracerParameterAddress.sensitivity.rawValue)
+        var options = TraceOptions()
+        options.gateThresholdDb = Float(settings.gateDb)
+        options.sensitivity = audioUnit.kernel.getParameter(TracerParameterAddress.sensitivity.rawValue)
+        options.lowCutHz = settings.lowCutHz
+        options.highCutHz = settings.highCutHz
+        options.legatoSeconds = settings.legatoMs / 1000
         let maxSamples = audioUnit.kernel.maxRecordingSamples()
-        let take = try await Task.detached(priority: .userInitiated) {
-            try AudioImport.trace(url, sampleRate: sampleRate, maxSamples: maxSamples,
-                                  gateThresholdDb: gate, sensitivity: sensitivity)
+        let take = try await Task.detached(priority: .userInitiated) { [options] in
+            try AudioImport.trace(url, sampleRate: sampleRate, maxSamples: maxSamples, options: options)
         }.value
 
         take.samples.withUnsafeBufferPointer { buffer in
@@ -251,6 +254,11 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             handle(event)
         }
         selection = []
+    }
+
+    /// Record mode's gate, the starting point for an import's own gate.
+    var recordGateDb: Double {
+        Double(audioUnit?.kernel.getParameter(TracerParameterAddress.gateThreshold.rawValue) ?? -40)
     }
 
     /// Removes every note and the recorded audio.

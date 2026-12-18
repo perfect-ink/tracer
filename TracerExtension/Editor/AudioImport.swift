@@ -29,12 +29,11 @@ enum AudioImport {
 
     /// Decodes `url` to mono at `sampleRate` and traces its notes, placed at the
     /// start of the timeline. Slow for long files; call it off the main thread.
-    static func trace(_ url: URL, sampleRate: Double, maxSamples: Int64,
-                      gateThresholdDb: Float, sensitivity: Float) throws -> Take {
+    static func trace(_ url: URL, sampleRate: Double, maxSamples: Int64, options: TraceOptions) throws -> Take {
         let samples = try readMono(url, sampleRate: sampleRate, maxSamples: maxSamples)
         var tracer = OfflineTracer()
         samples.withUnsafeBufferPointer { buffer in
-            tracer.trace(buffer.baseAddress, Int64(buffer.count), sampleRate, 0, gateThresholdDb, sensitivity)
+            tracer.trace(buffer.baseAddress, Int64(buffer.count), sampleRate, 0, options)
         }
         let events = (0..<tracer.eventCount()).map { tracer.eventAt($0) }
         let curve = (0..<tracer.curveCount()).map { tracer.curveAt($0) }
@@ -80,4 +79,13 @@ enum AudioImport {
         guard status != .error, let channel = output.floatChannelData?[0] else { throw Failure.unreadable }
         return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
     }
+}
+
+/// The choices on the import sheet. The filters only clean up what the
+/// detector hears; the imported audio plays back untouched.
+struct ImportSettings: Equatable {
+    var lowCutHz: Double = 80        // 0 = off
+    var highCutHz: Double = 0        // 0 = off
+    var gateDb: Double = -40
+    var legatoMs: Double = 0         // 0 = off
 }
