@@ -1,0 +1,53 @@
+#pragma once
+
+#include <cmath>
+#include <cstdint>
+
+#include "MidiMath.hpp"
+#include "YinPitchDetector.hpp"
+
+/*
+ One analysis hop: YIN on a window, gated by level and confidence. Shared by
+ the live kernel, the offline tracer and live correction, so all three hear
+ a vocal the same way. Render-thread safe once the detector is prepared.
+ */
+namespace tracing {
+
+constexpr int kWindowSize = 1024;
+// NoteStateMachine confirms a note on its second matching hop.
+constexpr int kConfirmHops = 1;
+
+struct HopResult {
+    bool gatesPassed = false;
+    int note = -1;              // nearest MIDI note, -1 when gated
+    double cents = 0.0;         // deviation from `note`
+    uint8_t velocity = 0;
+    double pitch = 0.0;         // fractional MIDI note, 0 when gated
+    double frequencyHz = 0.0;   // as detected, even when gated
+};
+
+inline float rms(const float* samples, int count) {
+    double sumSquares = 0.0;
+    for (int i = 0; i < count; ++i) {
+        sumSquares += (double)samples[i] * (double)samples[i];
+    }
+    return (float)std::sqrt(sumSquares / (double)count);
+}
+
+inline HopResult analyze(YinPitchDetector& detector, const float* window, int windowSize,
+                         float gateThresholdDb, float sensitivity) {
+    HopResult result;
+    PitchEstimate estimate = detector.analyze(window);
+    result.frequencyHz = estimate.frequencyHz;
+    const float rmsDb = amplitudeToDecibels(rms(window, windowSize));
+    result.gatesPassed = estimate.valid && rmsDb >= gateThresholdDb && estimate.confidence >= sensitivity;
+    if (result.gatesPassed) {
+        result.note = frequencyToMidiNote(estimate.frequencyHz);
+        result.cents = centsDeviation(estimate.frequencyHz, result.note);
+        result.velocity = decibelsToVelocity(rmsDb, gateThresholdDb);
+        result.pitch = frequencyToMidiNoteFloat(estimate.frequencyHz);
+    }
+    return result;
+}
+
+}  // namespace tracing

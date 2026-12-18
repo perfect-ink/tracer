@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import Foundation
 import QuartzCore
@@ -218,6 +219,38 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         notes.removeAll { selection.contains($0.id) }
         notes.append(merged)
         selection = [merged.id]
+    }
+
+    // MARK: - Importing
+
+    /// Traces a vocal that's already recorded: the file goes at the start of
+    /// the timeline (so a bounced stem lines up with its song), its notes are
+    /// traced as if it had been recorded there, and its audio plays back with
+    /// the edits like a recorded take. Replaces what was recorded there.
+    @MainActor
+    func importAudio(from url: URL) async throws {
+        guard let audioUnit else { return }
+        guard !transport.isRecording else { throw AudioImport.Failure.recording }
+        let sampleRate = audioUnit.kernel.sampleRate()
+        let gate = audioUnit.kernel.getParameter(TracerParameterAddress.gateThreshold.rawValue)
+        let sensitivity = audioUnit.kernel.getParameter(TracerParameterAddress.sensitivity.rawValue)
+        let maxSamples = audioUnit.kernel.maxRecordingSamples()
+        let take = try await Task.detached(priority: .userInitiated) {
+            try AudioImport.trace(url, sampleRate: sampleRate, maxSamples: maxSamples,
+                                  gateThresholdDb: gate, sensitivity: sensitivity)
+        }.value
+
+        take.samples.withUnsafeBufferPointer { buffer in
+            audioUnit.kernel.loadAudio(0, buffer.baseAddress, Int64(buffer.count))
+        }
+        take.curve.withUnsafeBufferPointer { buffer in
+            audioUnit.kernel.loadCurve(take.firstHop, buffer.baseAddress, Int64(buffer.count))
+        }
+        curveCache = [:]
+        for event in take.events {
+            handle(event)
+        }
+        selection = []
     }
 
     /// Removes every note and the recorded audio.

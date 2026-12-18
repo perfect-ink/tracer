@@ -99,7 +99,7 @@ struct PianoRollView: View {
             if editor.notes.isEmpty && editor.liveRegion == nil {
                 VoltaEmptyState(icon: "waveform",
                                 title: "No notes yet",
-                                subtitle: "Choose Record, then play your vocal track in the host. Its notes appear here.")
+                                subtitle: "Choose Record and play your vocal track in the host, or use Import Audio. Its notes appear here.")
                     .allowsHitTesting(false)
             }
         }

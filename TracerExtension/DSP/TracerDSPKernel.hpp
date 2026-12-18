@@ -11,10 +11,12 @@
 #include <vector>
 
 #include "EditModel.hpp"
+#include "HopAnalysis.hpp"
 #include "LiveCorrector.hpp"
 #include "MidiMath.hpp"
 #include "NoteStateMachine.hpp"
 #include "NoteTracer.hpp"
+#include "OfflineTracer.hpp"
 #include "PsolaRenderer.hpp"
 #include "Scale.hpp"
 #include "TimelineAudio.hpp"
@@ -95,10 +97,9 @@ struct TracerEditorState {
  */
 class TracerDSPKernel {
 public:
-    static constexpr int kWindowSize = 1024;
+    static constexpr int kWindowSize = tracing::kWindowSize;
     static constexpr int kHopSize = TimelineAudio::kHopSize;
-    // NoteStateMachine confirms a note on its second matching hop.
-    static constexpr int kConfirmHops = 1;
+    static constexpr int kConfirmHops = tracing::kConfirmHops;
 
     enum Mode { ModeRecord = 0, ModePlay = 1, ModeLive = 2 };
 
@@ -325,6 +326,7 @@ public:
     }
 
     void clearRecording(double now) { mEditor->audio.clear(now); }
+    int64_t maxRecordingSamples() const { return TimelineAudio::maxSamples(); }
 
     void loadAudio(int64_t start, const float* samples, int64_t count) { mEditor->audio.loadAudio(start, samples, count); }
     void loadCurve(int64_t firstHop, const float* values, int64_t count) { mEditor->audio.loadCurve(firstHop, values, count); }
@@ -546,24 +548,17 @@ private:
         }
 
         mRingBuffer.copyLatestWindow(mAnalysisWindow.data(), kWindowSize);
-        PitchEstimate estimate = mPitchDetector.analyze(mAnalysisWindow.data());
+        const tracing::HopResult hop = tracing::analyze(mPitchDetector, mAnalysisWindow.data(), kWindowSize,
+                                                        mGateThresholdDb, mSensitivity);
 
-        float rmsDb = amplitudeToDecibels(computeRms(mAnalysisWindow.data(), kWindowSize));
-        bool gatesPassed = estimate.valid && rmsDb >= mGateThresholdDb && estimate.confidence >= mSensitivity;
-
-        int note = gatesPassed ? frequencyToMidiNote(estimate.frequencyHz) : -1;
-        double cents = gatesPassed ? centsDeviation(estimate.frequencyHz, note) : 0.0;
-        uint8_t velocity = gatesPassed ? decibelsToVelocity(rmsDb, mGateThresholdDb) : 0;
-
-        NoteActionList actions = mNoteStateMachine.update(gatesPassed, note, cents, velocity, mPitchBendEnable);
+        NoteActionList actions = mNoteStateMachine.update(hop.gatesPassed, hop.note, hop.cents, hop.velocity, mPitchBendEnable);
         emitActions(hopTime, actions);
 
-        const double pitch = gatesPassed ? frequencyToMidiNoteFloat(estimate.frequencyHz) : 0.0;
         if (recording && centerSample >= 0) {
-            mEditor->audio.writeCurve(centerSample / kHopSize, (float)pitch);
+            mEditor->audio.writeCurve(centerSample / kHopSize, (float)hop.pitch);
         }
-        mNoteTracer.hop(recording, centerSeconds, confirmSeconds, actions, pitch);
-        updateMeters(mNoteStateMachine.isSustaining(), mNoteStateMachine.sustainedNote(), (float)estimate.frequencyHz);
+        mNoteTracer.hop(recording, centerSeconds, confirmSeconds, actions, hop.pitch);
+        updateMeters(mNoteStateMachine.isSustaining(), mNoteStateMachine.sustainedNote(), (float)hop.frequencyHz);
     }
 
     void updateMeters(bool active, int note, float frequencyHz) {
@@ -592,14 +587,6 @@ private:
             }
             mMIDIOutputEventBlock(hopTime, 0, 3, bytes);
         }
-    }
-
-    static float computeRms(const float* samples, int count) {
-        double sumSquares = 0.0;
-        for (int i = 0; i < count; ++i) {
-            sumSquares += (double)samples[i] * (double)samples[i];
-        }
-        return (float)std::sqrt(sumSquares / (double)count);
     }
 
     float mGateThresholdDb = -40.0f;

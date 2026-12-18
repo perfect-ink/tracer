@@ -12,6 +12,9 @@ struct TracerMainView: View {
     @State private var pointsPerSecond: CGFloat = 120
     @State private var exportingMIDI = false
     @State private var confirmingClear = false
+    @State private var choosingAudio = false
+    @State private var importing = false
+    @State private var importError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,6 +34,25 @@ struct TracerMainView: View {
         .tint(accent)
         .fileExporter(isPresented: $exportingMIDI, document: MIDIDocument(data: editor.midiFileData()),
                       contentType: .midi, defaultFilename: "Tracer Notes") { _ in }
+        .fileImporter(isPresented: $choosingAudio, allowedContentTypes: [.audio]) { result in
+            guard case .success(let url) = result else { return }
+            importing = true
+            Task { @MainActor in
+                do {
+                    try await editor.importAudio(from: url)
+                } catch {
+                    importError = error.localizedDescription
+                }
+                importing = false
+            }
+        }
+        .alert("Couldn't import the audio", isPresented: Binding(
+            get: { importError != nil }, set: { if !$0 { importError = nil } }
+        )) {
+            Button("OK") { importError = nil }
+        } message: {
+            Text(importError ?? "")
+        }
         .confirmationDialog("Clear all notes and recorded audio?", isPresented: $confirmingClear) {
             Button("Clear", role: .destructive) { editor.clearAll() }
         } message: {
@@ -55,6 +77,12 @@ struct TracerMainView: View {
             iconButton("minus.magnifyingglass", help: "Zoom out") { pointsPerSecond = max(20, pointsPerSecond / 1.5) }
             iconButton("plus.magnifyingglass", help: "Zoom in") { pointsPerSecond = min(1200, pointsPerSecond * 1.5) }
             VoltaDivider().frame(height: 18)
+            if importing {
+                ProgressView().controlSize(.small)
+            }
+            Button("Import Audio") { choosingAudio = true }
+                .disabled(importing)
+                .help("Trace the notes of a vocal that's already recorded")
             Button("Export MIDI") { exportingMIDI = true }
                 .disabled(editor.notes.isEmpty)
             Button("Clear") { confirmingClear = true }

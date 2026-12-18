@@ -6,6 +6,7 @@
 #include "LiveCorrector.hpp"
 #include "NoteStateMachine.hpp"
 #include "NoteTracer.hpp"
+#include "OfflineTracer.hpp"
 #include "PsolaRenderer.hpp"
 #include "Scale.hpp"
 #include "TimelineAudio.hpp"
@@ -355,6 +356,43 @@ void testLiveLatency() {
     check(std::fabs(cents(detectHz(out, 0.6), 69.0)) < 5.0, "low-latency mode corrects A4 too");
 }
 
+void testOfflineTracer() {
+    // A3 for 0.5 s, 0.2 s of silence, then C4 for 0.5 s, imported at 2 s.
+    std::vector<float> samples((size_t)(1.2 * kRate), 0.0f);
+    auto tone = [&](double note, double from, double to) {
+        const double hz = midiToHz(note);
+        for (auto i = (size_t)(from * kRate); i < (size_t)(to * kRate); ++i) {
+            double phase = 2.0 * M_PI * hz * (double)i / kRate;
+            samples[i] = (float)(0.4 * std::sin(phase) + 0.2 * std::sin(2.0 * phase));
+        }
+    };
+    tone(57.0, 0.0, 0.5);
+    tone(60.0, 0.7, 1.2);
+
+    OfflineTracer tracer;
+    const int64_t start = (int64_t)(2.0 * kRate);
+    tracer.trace(samples.data(), (int64_t)samples.size(), kRate, start, -40.0f, 0.5f);
+
+    std::vector<TraceEvent> events;
+    for (int32_t i = 0; i < tracer.eventCount(); ++i) {
+        events.push_back(tracer.eventAt(i));
+    }
+    check(events.size() == 6, "an imported take traces a segment and two notes");
+    if (events.size() == 6) {
+        check(events[0].kind == TraceEvent::SegmentStart && near(events[0].time, 2.0, 1e-9), "the segment starts where the file was placed");
+        check(events[1].kind == TraceEvent::NoteStart && near(events[1].time, 2.0, 0.03), "the first note starts with the file");
+        check(events[2].kind == TraceEvent::NoteEnd && near(events[2].value, 57.0, 0.05) && near(events[2].time, 2.5, 0.03), "and is an A3 ending at 2.5 s");
+        check(events[3].kind == TraceEvent::NoteStart && near(events[3].time, 2.7, 0.03), "the second note starts at 2.7 s");
+        check(events[4].kind == TraceEvent::NoteEnd && near(events[4].value, 60.0, 0.05), "and is a C4");
+        check(events[5].kind == TraceEvent::SegmentEnd && near(events[5].time, 3.2, 1e-9), "the segment ends with the file");
+        check(events[1].id >= OfflineTracer::kFirstNoteId, "imported note ids can't meet live ones");
+    }
+    const int64_t midHop = (int64_t)(2.25 * kRate) / TimelineAudio::kHopSize - tracer.firstHop();
+    check(midHop >= 0 && midHop < tracer.curveCount() && near(tracer.curveData()[midHop], 57.0, 0.05), "the pitch curve is filled in");
+    const int64_t gapHop = (int64_t)(2.6 * kRate) / TimelineAudio::kHopSize - tracer.firstHop();
+    check(tracer.curveData()[gapHop] == 0.0f, "and is unvoiced in the silence");
+}
+
 }  // namespace
 
 int main() {
@@ -362,6 +400,7 @@ int main() {
     testEditModel();
     testExchangeAndQueue();
     testNoteTracer();
+    testOfflineTracer();
     testRendererPitchShift();
     testRendererCorrection();
     testRendererTimeStretch();

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "HopAnalysis.hpp"
 #include "MidiMath.hpp"
 #include "PsolaGrain.hpp"
 #include "Scale.hpp"
@@ -52,20 +53,15 @@ void LiveCorrector::analyze() {
     for (int i = 0; i < mWindow; ++i) {
         mWindowBuffer[(size_t)i] = mHistory.sampleAt(end - mWindow + i);
     }
-    PitchEstimate estimate = mDetector.analyze(mWindowBuffer.data());
-
-    double sumSquares = 0.0;
-    for (float sample : mWindowBuffer) {
-        sumSquares += (double)sample * (double)sample;
-    }
-    const float rmsDb = amplitudeToDecibels((float)std::sqrt(sumSquares / (double)mWindow));
-    const bool voiced = estimate.valid && rmsDb >= mSettings.gateDb && estimate.confidence >= mSettings.sensitivity;
+    const tracing::HopResult result = tracing::analyze(mDetector, mWindowBuffer.data(), mWindow,
+                                                       (float)mSettings.gateDb, (float)mSettings.sensitivity);
+    const bool voiced = result.gatesPassed;
     const double hopSeconds = (double)mHop / mSampleRate;
 
     Hop hop;
     hop.index = ++mHopCount;
     if (voiced) {
-        const double pitch = frequencyToMidiNoteFloat(estimate.frequencyHz);
+        const double pitch = result.pitch;
         const double target = scale::nearestNote(pitch, mSettings.scaleMask);
         const int targetNote = (int)std::lround(target);
         mHeldSeconds = targetNote == mHeldNote ? mHeldSeconds + hopSeconds : 0.0;
