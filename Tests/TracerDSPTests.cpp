@@ -461,6 +461,26 @@ void testImportOptions() {
     ends = noteEvents(tracer, TraceEvent::NoteEnd);
     check(ends.size() == 1 && near(ends[0].value, 57.0, 0.1), "a low cut removes hum before tracing");
 
+    TraceOptions range;
+    range.lowestNote = 58;
+    tracer.trace(samples.data(), (int64_t)samples.size(), kRate, 0, range);
+    starts = noteEvents(tracer, TraceEvent::NoteStart);
+    check(starts.size() == 1 && starts[0].value == 60.0, "a note range leaves out the A3 below it");
+
+    std::vector<float> blip((size_t)(0.6 * kRate), 0.0f);
+    for (size_t i = 0; i < blip.size(); ++i) {
+        const double t = (double)i / kRate;
+        const bool on = t < 0.12 || (t > 0.2 && t < 0.6);
+        blip[i] = on ? (float)(0.4 * std::sin(2.0 * M_PI * 220.0 * t)) : 0.0f;
+    }
+    TraceOptions longOnly;
+    longOnly.minimumNoteSeconds = 0.2;
+    tracer.trace(blip.data(), (int64_t)blip.size(), kRate, 0, longOnly);
+    starts = noteEvents(tracer, TraceEvent::NoteStart);
+    ends = noteEvents(tracer, TraceEvent::NoteEnd);
+    check(starts.size() == 1 && ends.size() == 1 && starts[0].id == ends[0].id && starts[0].time > 0.15,
+          "a minimum length drops the short note and keeps the long one");
+
     TraceOptions loudGate;
     loudGate.gateThresholdDb = -6.0f;
     tracer.trace(samples.data(), (int64_t)samples.size(), kRate, 0, loudGate);

@@ -20,6 +20,9 @@ struct TraceOptions {
     double lowCutHz = 0.0;       // high-pass; 0 = off
     double highCutHz = 0.0;      // low-pass; 0 = off
     double legatoSeconds = 0.0;  // join notes separated by gaps up to this long; 0 = off
+    int lowestNote = 0;          // pitches outside this MIDI range count as unvoiced
+    int highestNote = 127;
+    double minimumNoteSeconds = 0.0;  // shorter notes are dropped
 };
 
 /*
@@ -82,8 +85,11 @@ public:
                 const int64_t index = hopEnd - window + i;
                 buffer[(size_t)i] = index >= 0 ? samples[index] : 0.0f;
             }
-            const tracing::HopResult result = tracing::analyze(detector, buffer.data(), window,
-                                                               options.gateThresholdDb, options.sensitivity);
+            tracing::HopResult result = tracing::analyze(detector, buffer.data(), window,
+                                                         options.gateThresholdDb, options.sensitivity);
+            if (result.gatesPassed && (result.note < options.lowestNote || result.note > options.highestNote)) {
+                result = tracing::HopResult{};
+            }
             const NoteActionList actions = stateMachine.update(result.gatesPassed, result.note, result.cents,
                                                                result.velocity, false);
             const int64_t center = startSample + hopEnd - window / 2;
@@ -99,6 +105,9 @@ public:
         tracer.close(endSeconds);
         drain(queue);
         addSegment(TraceEvent::SegmentEnd, endSeconds);
+        if (options.minimumNoteSeconds > 0.0) {
+            dropShortNotes(options.minimumNoteSeconds);
+        }
         if (options.legatoSeconds > 0.0) {
             joinGaps(options.legatoSeconds);
         }
@@ -147,6 +156,31 @@ private:
             }
         }
     };
+
+    void dropShortNotes(double minimum) {
+        std::vector<TraceEvent> kept;
+        kept.reserve(mEvents.size());
+        for (size_t i = 0; i < mEvents.size(); ++i) {
+            const TraceEvent& event = mEvents[i];
+            if (event.kind == TraceEvent::NoteStart) {
+                auto end = std::find_if(mEvents.begin() + (long)i + 1, mEvents.end(), [&](const TraceEvent& e) {
+                    return e.kind == TraceEvent::NoteEnd && e.id == event.id;
+                });
+                if (end != mEvents.end() && end->time - event.time < minimum) {
+                    continue;
+                }
+            } else if (event.kind == TraceEvent::NoteEnd) {
+                const bool started = std::any_of(kept.begin(), kept.end(), [&](const TraceEvent& e) {
+                    return e.kind == TraceEvent::NoteStart && e.id == event.id;
+                });
+                if (!started) {
+                    continue;
+                }
+            }
+            kept.push_back(event);
+        }
+        mEvents = std::move(kept);
+    }
 
     // Legato: a note that ends shortly before the next one starts runs on
     // until it does, so the notes join.

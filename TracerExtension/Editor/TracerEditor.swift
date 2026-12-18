@@ -223,36 +223,58 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
 
     // MARK: - Importing
 
-    /// Traces a vocal that's already recorded: the file goes at the start of
-    /// the timeline (so a bounced stem lines up with its song), its notes are
-    /// traced as if it had been recorded there, and its audio plays back with
-    /// the edits like a recorded take. Replaces what was recorded there.
+    /// Traces a vocal that's already recorded. The file goes at the start of
+    /// the timeline (so a bounced stem lines up with its song) or at the
+    /// playhead; its notes are traced as if it had been recorded there, and
+    /// unless it's notes only, its audio plays back with the edits like a
+    /// recorded take. Notes already sung over that stretch are replaced unless
+    /// the settings say to add to them.
     @MainActor
     func importAudio(from url: URL, settings: ImportSettings) async throws {
         guard let audioUnit else { return }
         guard !transport.isRecording else { throw AudioImport.Failure.recording }
         let sampleRate = audioUnit.kernel.sampleRate()
+        let hop = Int64(audioUnit.kernel.hopSize())
+        let startSample = settings.placeAtPlayhead ? Int64(max(0, transport.playhead) * sampleRate) / hop * hop : 0
+
         var options = TraceOptions()
         options.gateThresholdDb = Float(settings.gateDb)
         options.sensitivity = audioUnit.kernel.getParameter(TracerParameterAddress.sensitivity.rawValue)
         options.lowCutHz = settings.lowCutHz
         options.highCutHz = settings.highCutHz
         options.legatoSeconds = settings.legatoMs / 1000
-        let maxSamples = audioUnit.kernel.maxRecordingSamples()
+        options.lowestNote = Int32(settings.lowestNote)
+        options.highestNote = Int32(settings.highestNote)
+        options.minimumNoteSeconds = settings.minimumNoteMs / 1000
+        let maxSamples = audioUnit.kernel.maxRecordingSamples() - startSample
         let take = try await Task.detached(priority: .userInitiated) { [options] in
-            try AudioImport.trace(url, sampleRate: sampleRate, maxSamples: maxSamples, options: options)
+            try AudioImport.trace(url, sampleRate: sampleRate, startSample: startSample,
+                                  maxSamples: maxSamples, options: options)
         }.value
 
-        take.samples.withUnsafeBufferPointer { buffer in
-            audioUnit.kernel.loadAudio(0, buffer.baseAddress, Int64(buffer.count))
+        let region = RecordedRegion(start: Double(startSample) / sampleRate,
+                                    end: Double(startSample + Int64(take.samples.count)) / sampleRate)
+        if !settings.addToExisting {
+            notes = notes.removingNotes(sungIn: region, keeping: [])
         }
-        take.curve.withUnsafeBufferPointer { buffer in
-            audioUnit.kernel.loadCurve(take.firstHop, buffer.baseAddress, Int64(buffer.count))
+        if !settings.notesOnly {
+            take.samples.withUnsafeBufferPointer { buffer in
+                audioUnit.kernel.loadAudio(startSample, buffer.baseAddress, Int64(buffer.count))
+            }
+            take.curve.withUnsafeBufferPointer { buffer in
+                audioUnit.kernel.loadCurve(take.firstHop, buffer.baseAddress, Int64(buffer.count))
+            }
+            regions = RecordedRegion.merged(regions + [region])
         }
         curveCache = [:]
+        // Only the notes: the region was handled above.
         for event in take.events {
-            handle(event)
+            let kind = EventKind(rawValue: event.kind)
+            if kind == .noteStart || kind == .noteEnd {
+                handle(event)
+            }
         }
+        segmentNotes = []
         selection = []
     }
 

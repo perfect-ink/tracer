@@ -27,13 +27,14 @@ enum AudioImport {
         var curve: [Float]
     }
 
-    /// Decodes `url` to mono at `sampleRate` and traces its notes, placed at the
-    /// start of the timeline. Slow for long files; call it off the main thread.
-    static func trace(_ url: URL, sampleRate: Double, maxSamples: Int64, options: TraceOptions) throws -> Take {
+    /// Decodes `url` to mono at `sampleRate` and traces its notes, placed at
+    /// timeline sample `startSample`. Slow for long files; call it off the main thread.
+    static func trace(_ url: URL, sampleRate: Double, startSample: Int64, maxSamples: Int64,
+                      options: TraceOptions) throws -> Take {
         let samples = try readMono(url, sampleRate: sampleRate, maxSamples: maxSamples)
         var tracer = OfflineTracer()
         samples.withUnsafeBufferPointer { buffer in
-            tracer.trace(buffer.baseAddress, Int64(buffer.count), sampleRate, 0, options)
+            tracer.trace(buffer.baseAddress, Int64(buffer.count), sampleRate, startSample, options)
         }
         let events = (0..<tracer.eventCount()).map { tracer.eventAt($0) }
         let curve = (0..<tracer.curveCount()).map { tracer.curveAt($0) }
@@ -88,4 +89,10 @@ struct ImportSettings: Equatable {
     var highCutHz: Double = 0        // 0 = off
     var gateDb: Double = -40
     var legatoMs: Double = 0         // 0 = off
+    var lowestNote = 36              // MIDI; pitches outside the range are ignored
+    var highestNote = 96
+    var minimumNoteMs: Double = 60
+    var placeAtPlayhead = false      // otherwise at the start of the song
+    var addToExisting = false        // otherwise replaces notes sung over the same stretch
+    var notesOnly = false            // keep the notes, not the audio
 }
