@@ -293,6 +293,19 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         return (firstSeconds, hopSeconds, values)
     }
 
+    /// The key the traced notes are most likely in (weighted by how long each
+    /// note plays), or nil with no notes.
+    func detectedKey() -> (tonic: Int, minor: Bool)? {
+        var weights = [Double](repeating: 0, count: 12)
+        for note in notes {
+            let pitchClass = ((Int(note.pitch.rounded()) % 12) + 12) % 12
+            weights[pitchClass] += note.length
+        }
+        guard let audioUnit, weights.contains(where: { $0 > 0 }) else { return nil }
+        let key = Int(audioUnit.kernel.detectKey(weights))
+        return key < 0 ? nil : (key % 12, key >= 12)
+    }
+
     /// The pitch classes (bit 0 = C) a key and scale allow, for Live mode's note row.
     func scalePitchClasses(key: Int, scale: Int) -> UInt16 {
         audioUnit?.kernel.scalePitchClasses(Int32(key), Int32(scale)) ?? 0x0FFF

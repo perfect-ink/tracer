@@ -12,6 +12,7 @@
 
 #include "EditModel.hpp"
 #include "HopAnalysis.hpp"
+#include "KeyDetector.hpp"
 #include "LiveCorrector.hpp"
 #include "MidiMath.hpp"
 #include "NoteStateMachine.hpp"
@@ -226,6 +227,13 @@ public:
     // note row. Custom uses the scale-note parameters.
     uint16_t scalePitchClasses(int32_t key, int32_t scaleType) const {
         return scale::pitchClassMask(key, scaleType, mCustomScale);
+    }
+
+    // The key that best fits 12 pitch-class weights (bit 0 = C): the tonic,
+    // plus 12 when it's minor; -1 when there's nothing to go on.
+    int32_t detectKey(const double* weights) const {
+        const keydetect::Key key = keydetect::detect(weights);
+        return key.tonic < 0 ? -1 : key.tonic + (key.minor ? 12 : 0);
     }
 
     // Samples of delay the current mode adds; the AU reports it to the host.

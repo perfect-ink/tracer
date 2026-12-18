@@ -3,6 +3,7 @@
 // framework, so they build anywhere with a compiler: `make test`.
 
 #include "EditModel.hpp"
+#include "KeyDetector.hpp"
 #include "LiveCorrector.hpp"
 #include "NoteStateMachine.hpp"
 #include "NoteTracer.hpp"
@@ -393,6 +394,25 @@ void testOfflineTracer() {
     check(tracer.curveData()[gapHop] == 0.0f, "and is unvoiced in the silence");
 }
 
+void testKeyDetection() {
+    // Each scale note sung for the same time.
+    double cMajor[12] = {1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1};
+    keydetect::Key key = keydetect::detect(cMajor);
+    check(key.tonic == 0 && !key.minor, "the notes of C major detect C major");
+
+    // A natural minor with A sung longest, as a melody resting on its tonic.
+    double aMinor[12] = {1, 0, 1, 0, 1.5, 1, 0, 1, 0, 3, 0, 1};
+    key = keydetect::detect(aMinor);
+    check(key.tonic == 9 && key.minor, "A minor with a weighted A detects A minor");
+
+    double gMajor[12] = {1, 0, 1, 0, 1, 0, 1, 2, 0, 1, 0, 1};
+    key = keydetect::detect(gMajor);
+    check(key.tonic == 7 && !key.minor, "G major with G sung longest detects G major");
+
+    double silence[12] = {};
+    check(keydetect::detect(silence).tonic == -1, "with no notes there is no key");
+}
+
 }  // namespace
 
 int main() {
@@ -406,6 +426,7 @@ int main() {
     testRendererTimeStretch();
     testRendererPassThrough();
     testScale();
+    testKeyDetection();
     testLiveCorrection();
     testLiveLatency();
     std::printf("\n%s (%d failed)\n", failures == 0 ? "All tests passed" : "Tests failed", failures);

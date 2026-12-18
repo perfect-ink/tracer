@@ -31,6 +31,9 @@ struct LiveControlsView: View {
                     VoltaSelect("Scale", options: LiveScaleNames.scales.enumerated().map { VoltaOption($1, value: $0) },
                                 selection: indexBinding(scale))
                         .frame(width: 160)
+                    Button("Detect") { detectKey() }
+                        .disabled(editor.notes.isEmpty)
+                        .help("Set the key and scale from the traced notes")
                     ParameterToggle(param: live.lowLatency)
                         .toggleStyle(.voltaSwitch)
                         .help("Reacts sooner, but can't follow pitches below about 190 Hz")
@@ -58,6 +61,12 @@ struct LiveControlsView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Scale notes")
+    }
+
+    private func detectKey() {
+        guard let detected = editor.detectedKey() else { return }
+        key.value = AUValue(detected.tonic)
+        scale.value = AUValue(detected.minor ? LiveScaleNames.minorIndex : LiveScaleNames.majorIndex)
     }
 
     private func toggle(_ pitchClass: Int, presetMask: UInt16?) {

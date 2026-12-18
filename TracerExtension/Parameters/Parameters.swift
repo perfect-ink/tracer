@@ -9,6 +9,8 @@ enum LiveScaleNames {
     static let scales = ["Chromatic", "Major", "Minor", "Harmonic Minor", "Dorian", "Phrygian", "Lydian",
                          "Mixolydian", "Locrian", "Major Pentatonic", "Minor Pentatonic", "Blues", "Custom"]
     static let customIndex = scales.count - 1
+    static let majorIndex = 1
+    static let minorIndex = 2
 
     /// The identifier of the Custom scale's on/off parameter for one pitch class (0 = C).
     static func noteIdentifier(_ pitchClass: Int) -> String { "scaleNote\(pitchClass)" }
