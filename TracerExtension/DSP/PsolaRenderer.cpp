@@ -19,7 +19,32 @@ void PsolaRenderer::reset() {
     mStarted = false;
 }
 
-PsolaRenderer::Target PsolaRenderer::targetAt(const EditSnapshot& edits, double outputSeconds, float sungPitch) const {
+/*
+ The sung pitch with vibrato averaged out: a triangle-weighted mean of the
+ voiced curve over kSlowSeconds either side, kept inside the note's own sung
+ range so the notes around it don't pull it.
+ */
+double PsolaRenderer::slowPitch(const TimelineAudio& audio, const TracerNoteData& note, double sourceSample,
+                                float sungPitch) const {
+    const int64_t hop = TimelineAudio::kHopSize;
+    const auto center = (int64_t)std::llround(sourceSample) / hop;
+    const auto reach = std::max<int64_t>(1, (int64_t)std::llround(kSlowSeconds * mSampleRate / (double)hop));
+    const auto first = std::max(center - reach, (int64_t)std::ceil(note.sourceStart * mSampleRate / (double)hop));
+    const auto last = std::min(center + reach, (int64_t)std::floor(note.sourceEnd * mSampleRate / (double)hop));
+    double sum = 0.0, weights = 0.0;
+    for (int64_t index = first; index <= last; ++index) {
+        const float pitch = audio.curveAtHop(index);
+        if (pitch > 0.0f) {
+            const double weight = (double)(reach + 1 - std::llabs(index - center));
+            sum += weight * (double)pitch;
+            weights += weight;
+        }
+    }
+    return weights > 0.0 ? sum / weights : (double)sungPitch;
+}
+
+PsolaRenderer::Target PsolaRenderer::targetAt(const TimelineAudio& audio, const EditSnapshot& edits,
+                                              double outputSeconds, double sourceSample, float sungPitch) const {
     Target target;
     int index = edits.noteAt(outputSeconds);
     if (index < 0) {
@@ -29,11 +54,18 @@ PsolaRenderer::Target PsolaRenderer::targetAt(const EditSnapshot& edits, double 
     double roundedCenter = std::round(note.center);
     double shift = (note.pitch - roundedCenter) + note.centerAmount * (roundedCenter - note.center);
     if (sungPitch > 0.0f) {
-        shift += note.driftAmount * (note.center - (double)sungPitch);
+        const bool shapesPitch = note.driftAmount > 0.0f || note.vibratoAmount != 1.0f;
+        const double slow = shapesPitch ? slowPitch(audio, note, sourceSample, sungPitch) : (double)sungPitch;
+        shift += note.driftAmount * (note.center - slow);
+        target.vibratoShift = ((double)note.vibratoAmount - 1.0) * ((double)sungPitch - slow);
     }
     target.shiftSemitones = shift;
     target.gain = std::pow(10.0, note.gainDb / 20.0);
     target.formantRatio = std::clamp(std::pow(2.0, note.formantSemitones / 12.0), 0.5, 2.0);
+    // Through the note's Transition the easing reaches ~95% of the way.
+    if (outputSeconds - note.start < (double)note.transitionSeconds) {
+        target.glideSeconds = std::max(0.001, (double)note.transitionSeconds / 3.0);
+    }
     return target;
 }
 
@@ -75,9 +107,10 @@ void PsolaRenderer::render(const TimelineAudio& audio, const EditSnapshot& edits
             break;
         }
 
-        Target target = targetAt(edits, outputSeconds, sung);
+        Target target = targetAt(audio, edits, outputSeconds, source, sung);
         if (!voiced) {
             target.shiftSemitones = 0.0;
+            target.vibratoShift = 0.0;
             mPolarity = 0;
         }
 
@@ -88,14 +121,15 @@ void PsolaRenderer::render(const TimelineAudio& audio, const EditSnapshot& edits
             snapSmoothers = false;
         } else {
             double alpha = 1.0 - std::exp(-analysisPeriod / (kGlideSeconds * mSampleRate));
-            mShift += alpha * (target.shiftSemitones - mShift);
+            double shiftAlpha = 1.0 - std::exp(-analysisPeriod / (target.glideSeconds * mSampleRate));
+            mShift += shiftAlpha * (target.shiftSemitones - mShift);
             mGain += alpha * (target.gain - mGain);
             mFormant += alpha * (target.formantRatio - mFormant);
         }
 
         double synthesisPeriod = analysisPeriod;
         if (voiced) {
-            synthesisPeriod = std::clamp(analysisPeriod / std::pow(2.0, mShift / 12.0),
+            synthesisPeriod = std::clamp(analysisPeriod / std::pow(2.0, (mShift + target.vibratoShift) / 12.0),
                                          analysisPeriod * 0.25, analysisPeriod * 4.0);
         }
 

@@ -8,6 +8,9 @@ struct NoteControlsView: View {
 
     private static let percent = KnobSpec(range: 0...1, defaultValue: 0, step: 0.01, displayScale: 100, unitSuffix: "%")
     private static let gain = KnobSpec(range: -24...12, defaultValue: 0, step: 0.5, unitSuffix: " dB", showsSign: true)
+    private static let vibrato = KnobSpec(range: 0...2, defaultValue: 1, step: 0.01, displayScale: 100, unitSuffix: "%")
+    private static let transition = KnobSpec(range: 0...0.5, defaultValue: TracedNote.defaultTransition, step: 0.005,
+                                             displayScale: 1000, unitSuffix: " ms")
     private static let formant = KnobSpec(range: -12...12, defaultValue: 0, step: 0.5, unitSuffix: " st", showsSign: true)
 
     var body: some View {
@@ -23,6 +26,8 @@ struct NoteControlsView: View {
                 .frame(width: 88, alignment: .leading)
                 knob("Pitch Center", spec: Self.percent, value: first.centerAmount) { $0.centerAmount = $1 }
                 knob("Pitch Drift", spec: Self.percent, value: first.driftAmount) { $0.driftAmount = $1 }
+                knob("Vibrato", spec: Self.vibrato, value: first.vibratoAmount) { $0.vibratoAmount = $1 }
+                knob("Transition", spec: Self.transition, value: first.transitionSeconds) { $0.transitionSeconds = $1 }
                 knob("Gain", spec: Self.gain, value: first.gainDb) { $0.gainDb = $1 }
                 knob("Formant", spec: Self.formant, value: first.formantSemitones) { $0.formantSemitones = $1 }
             }

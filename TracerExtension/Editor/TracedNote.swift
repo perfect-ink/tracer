@@ -17,11 +17,20 @@ struct TracedNote: Identifiable, Codable, Equatable {
     var center: Double
     /// 0...1: how far the note's average tuning is pulled onto `pitch`.
     var centerAmount: Double = 0
-    /// 0...1: how far the wobble around the average is flattened.
+    /// 0...1: how far the slow wander around the average is flattened.
     var driftAmount: Double = 0
+    /// 0...2: how much of the sung vibrato is kept; 1 leaves it as sung.
+    var vibratoAmount: Double = 1
+    /// How long the pitch glides into this note, in seconds.
+    var transitionSeconds: Double = Self.defaultTransition
     var gainDb: Double = 0
     var formantSemitones: Double = 0
     var velocity: Double = 100
+
+    /// Matches TracerNoteData's default, the glide notes had before the knob.
+    static let defaultTransition = 0.045
+    /// Mirrors PsolaRenderer::kSlowSeconds.
+    static let slowSeconds = 0.2
 
     static let minimumLength = 0.03
 
@@ -29,6 +38,25 @@ struct TracedNote: Identifiable, Codable, Equatable {
 
     /// Nearest semitone to what was sung.
     var sungNote: Int { Int(center.rounded()) }
+
+    /// Reads saved notes, including ones saved before Vibrato and Transition existed.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        sourceStart = try container.decode(Double.self, forKey: .sourceStart)
+        sourceEnd = try container.decode(Double.self, forKey: .sourceEnd)
+        start = try container.decode(Double.self, forKey: .start)
+        end = try container.decode(Double.self, forKey: .end)
+        pitch = try container.decode(Double.self, forKey: .pitch)
+        center = try container.decode(Double.self, forKey: .center)
+        centerAmount = try container.decodeIfPresent(Double.self, forKey: .centerAmount) ?? 0
+        driftAmount = try container.decodeIfPresent(Double.self, forKey: .driftAmount) ?? 0
+        vibratoAmount = try container.decodeIfPresent(Double.self, forKey: .vibratoAmount) ?? 1
+        transitionSeconds = try container.decodeIfPresent(Double.self, forKey: .transitionSeconds) ?? Self.defaultTransition
+        gainDb = try container.decodeIfPresent(Double.self, forKey: .gainDb) ?? 0
+        formantSemitones = try container.decodeIfPresent(Double.self, forKey: .formantSemitones) ?? 0
+        velocity = try container.decodeIfPresent(Double.self, forKey: .velocity) ?? 100
+    }
 
     /// A traced note that hasn't been edited.
     init(sourceStart: Double, sourceEnd: Double, center: Double, velocity: Double = 100) {
@@ -64,13 +92,38 @@ struct TracedNote: Identifiable, Codable, Equatable {
         return note
     }
 
-    /// The pitch playback produces from a sung pitch inside this note.
+    /// The pitch playback produces from a sung pitch inside this note, given
+    /// the slow part of the sung pitch there (see `slowCurve`).
     /// Mirrors PsolaRenderer::targetAt, without its glide smoothing.
-    func playedPitch(forSung sung: Double) -> Double {
+    func playedPitch(forSung sung: Double, slow: Double) -> Double {
         let roundedCenter = center.rounded()
         var shift = (pitch - roundedCenter) + centerAmount * (roundedCenter - center)
-        shift += driftAmount * (center - sung)
+        shift += driftAmount * (center - slow)
+        shift += (vibratoAmount - 1) * (sung - slow)
         return sung + shift
+    }
+
+    /// The sung curve with vibrato averaged out, one value per hop of
+    /// `values` (which start at `firstSeconds`): a triangle-weighted mean of
+    /// the voiced hops within `slowSeconds`, kept inside the note's sung
+    /// range. Mirrors PsolaRenderer::slowPitch.
+    func slowCurve(_ values: [Float], firstSeconds: Double, hopSeconds: Double) -> [Double] {
+        guard hopSeconds > 0 else { return values.map(Double.init) }
+        let reach = max(1, Int((Self.slowSeconds / hopSeconds).rounded()))
+        let first = max(0, Int(((sourceStart - firstSeconds) / hopSeconds).rounded(.up)))
+        let last = min(values.count - 1, Int(((sourceEnd - firstSeconds) / hopSeconds).rounded(.down)))
+        return values.indices.map { center in
+            var sum = 0.0, weights = 0.0
+            let low = max(first, center - reach), high = min(last, center + reach)
+            if low <= high {
+                for index in low...high where values[index] > 0 {
+                    let weight = Double(reach + 1 - abs(index - center))
+                    sum += weight * Double(values[index])
+                    weights += weight
+                }
+            }
+            return weights > 0 ? sum / weights : Double(values[center])
+        }
     }
 
     /// Playback time for a time in the sung audio.
@@ -122,6 +175,8 @@ struct TracedNote: Identifiable, Codable, Equatable {
         data.center = center
         data.centerAmount = Float(centerAmount)
         data.driftAmount = Float(driftAmount)
+        data.vibratoAmount = Float(vibratoAmount)
+        data.transitionSeconds = Float(transitionSeconds)
         data.gainDb = Float(gainDb)
         data.formantSemitones = Float(formantSemitones)
         data.velocity = Float(velocity)

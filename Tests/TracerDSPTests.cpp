@@ -259,6 +259,92 @@ void testRendererPassThrough() {
     check(near(out[(size_t)(0.8 * kRate)], 0.25f, 1e-6), "outside the recording, the live input passes through");
 }
 
+// Records a tone around `note` with `depth` semitones of 6 Hz vibrato and its curve.
+void recordVibrato(TimelineAudio& audio, double note, double depth, double seconds) {
+    const int64_t count = (int64_t)(seconds * kRate);
+    std::vector<float> samples((size_t)count);
+    double phase = 0.0;
+    auto pitchAt = [&](int64_t i) { return note + depth * std::sin(2.0 * M_PI * 6.0 * (double)i / kRate); };
+    for (int64_t i = 0; i < count; ++i) {
+        phase += 2.0 * M_PI * midiToHz(pitchAt(i)) / kRate;
+        samples[(size_t)i] = (float)(0.4 * std::sin(phase) + 0.2 * std::sin(2.0 * phase) + 0.1 * std::sin(3.0 * phase));
+    }
+    audio.loadAudio(0, samples.data(), count);
+    for (int64_t hop = 0; hop * TimelineAudio::kHopSize < count; ++hop) {
+        audio.writeCurve(hop, (float)pitchAt(hop * TimelineAudio::kHopSize + TimelineAudio::kHopSize / 2));
+    }
+}
+
+// How far the pitch swings, in semitones, measured every 10 ms over a span.
+double pitchSwing(const std::vector<float>& signal, double from, double to) {
+    double low = 1e9, high = -1e9;
+    for (double t = from; t < to; t += 0.01) {
+        double hz = detectHz(signal, t);
+        if (hz > 0.0) {
+            double note = 69.0 + 12.0 * std::log2(hz / 440.0);
+            low = std::min(low, note);
+            high = std::max(high, note);
+        }
+    }
+    return high - low;
+}
+
+void testRendererVibratoAndTransition() {
+    auto audio = std::make_unique<TimelineAudio>();
+    recordVibrato(*audio, 57.0, 0.5, 1.5);  // A3 with ±50 cents at 6 Hz
+    PsolaRenderer renderer;
+    renderer.prepare(kRate, 512);
+
+    auto edits = singleNote(0.1, 1.4, 0.1, 1.4, 57.0, 57.0, 1.5);
+    std::vector<float> asSung = renderSpan(renderer, *audio, *edits, 1.5);
+    const double sungSwing = pitchSwing(asSung, 0.4, 1.0);
+    check(sungSwing > 0.5, "an unedited note keeps its vibrato");
+
+    renderer.reset();
+    edits->notes[0].driftAmount = 1.0f;
+    std::vector<float> flattened = renderSpan(renderer, *audio, *edits, 1.5);
+    check(pitchSwing(flattened, 0.4, 1.0) > 0.8 * sungSwing, "Drift 100% keeps the vibrato");
+
+    renderer.reset();
+    edits->notes[0].vibratoAmount = 0.0f;
+    std::vector<float> still = renderSpan(renderer, *audio, *edits, 1.5);
+    check(pitchSwing(still, 0.4, 1.0) < 0.25 * sungSwing, "Vibrato 0% takes the vibrato out");
+    check(near(detectHz(still, 0.7), 220.0, 3.0), "and leaves the note on A3");
+
+    renderer.reset();
+    edits->notes[0].vibratoAmount = 2.0f;
+    std::vector<float> wider = renderSpan(renderer, *audio, *edits, 1.5);
+    check(pitchSwing(wider, 0.4, 1.0) > 1.5 * sungSwing, "Vibrato 200% widens it");
+
+    // Two plain A3 notes back to back; the second is moved up to B3.
+    auto flat = std::make_unique<TimelineAudio>();
+    recordTone(*flat, 57.0, 1.5);
+    auto pair = std::make_unique<EditSnapshot>();
+    TracerNoteData first;
+    first.sourceStart = first.start = 0.1;
+    first.sourceEnd = first.end = 0.6;
+    first.pitch = first.center = 57.0;
+    TracerNoteData second = first;
+    second.sourceStart = second.start = 0.6;
+    second.sourceEnd = second.end = 1.4;
+    second.pitch = 59.0;
+    pair->notes[0] = first;
+    pair->notes[1] = second;
+    pair->noteCount = 2;
+    pair->regions[0] = {0.0, 1.5};
+    pair->regionCount = 1;
+
+    renderer.reset();
+    std::vector<float> quick = renderSpan(renderer, *flat, *pair, 1.5);
+    check(near(detectHz(quick, 0.68), midiToHz(59.0), 4.0), "the default transition reaches B3 quickly");
+
+    renderer.reset();
+    pair->notes[1].transitionSeconds = 0.4f;
+    std::vector<float> slide = renderSpan(renderer, *flat, *pair, 1.5);
+    check(detectHz(slide, 0.68) < midiToHz(58.5), "a 400 ms transition is still sliding up 80 ms in");
+    check(near(detectHz(slide, 1.15), midiToHz(59.0), 4.0), "and lands on B3 after it");
+}
+
 void testScale() {
     using namespace scale;
     check(pitchClassMask(0, Major, 0) == 0b101010110101, "C major allows C D E F G A B");
@@ -543,6 +629,7 @@ int main() {
     testRendererCorrection();
     testRendererTimeStretch();
     testRendererPassThrough();
+    testRendererVibratoAndTransition();
     testScale();
     testKeyDetection();
     testLiveCorrection();

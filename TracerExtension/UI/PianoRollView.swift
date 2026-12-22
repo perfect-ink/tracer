@@ -264,6 +264,8 @@ struct PianoRollView: View {
     /// The sung pitch, as it will play back, drawn over the note.
     private func drawCurve(for note: TracedNote, in context: inout GraphicsContext, selected: Bool) {
         let curve = editor.sungCurve(for: note)
+        let shapesPitch = note.driftAmount > 0 || note.vibratoAmount != 1
+        let slow = shapesPitch ? note.slowCurve(curve.values, firstSeconds: curve.firstSeconds, hopSeconds: curve.hopSeconds) : []
         var path = Path()
         var drawing = false
         for (index, value) in curve.values.enumerated() {
@@ -273,7 +275,8 @@ struct PianoRollView: View {
                 continue
             }
             let point = CGPoint(x: layout.x(note.playbackTime(atSource: source)),
-                                y: layout.y(note.playedPitch(forSung: Double(value))) + PianoRollLayout.rowHeight / 2)
+                                y: layout.y(note.playedPitch(forSung: Double(value), slow: shapesPitch ? slow[index] : Double(value)))
+                                    + PianoRollLayout.rowHeight / 2)
             if drawing { path.addLine(to: point) } else { path.move(to: point) }
             drawing = true
         }

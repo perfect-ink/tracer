@@ -25,8 +25,13 @@ struct TracerNoteData {
     double center = 60.0;
     // 0...1: how far the note's average tuning is pulled onto `pitch`.
     float centerAmount = 0.0f;
-    // 0...1: how far the wobble around the average is flattened.
+    // 0...1: how far the slow wander around the average is flattened.
     float driftAmount = 0.0f;
+    // 0...2: how much of the sung vibrato (the pitch movement faster than
+    // about 3 Hz) is kept; 1 leaves it as sung.
+    float vibratoAmount = 1.0f;
+    // How long the pitch takes to glide into this note, in seconds.
+    float transitionSeconds = 0.045f;
     float gainDb = 0.0f;
     float formantSemitones = 0.0f;
     // MIDI velocity (1...127) used when the note plays as MIDI.

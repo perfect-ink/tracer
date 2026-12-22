@@ -10,7 +10,15 @@
  PsolaRenderer
 
  Plays recorded audio back with the person's note edits applied: new pitch,
- tuning correction, flattened drift, gain, formant shift and time stretch.
+ tuning correction, flattened drift, scaled vibrato, the glide into each
+ note, gain, formant shift and time stretch.
+
+ The sung pitch inside a note splits into a slow part (a triangle-weighted
+ average over kSlowSeconds either side, which passes drift below about
+ 3 Hz and removes vibrato) and the fast rest. Drift flattens the slow part
+ towards the note's centre; Vibrato scales the fast part. The slow part is
+ eased with the glide (the note's Transition for its first moments,
+ kGlideSeconds after), the vibrato isn't, so easing can't blur it.
 
  It is time-domain PSOLA (pitch-synchronous overlap-add) over random-access
  audio. Synthesis marks are laid out in output time, one target period
@@ -40,14 +48,21 @@ public:
     static constexpr double kMinFrequencyHz = 55.0;
     static constexpr double kMaxFrequencyHz = 1500.0;
 
+    // Half the width of the triangle window that finds the slow pitch.
+    static constexpr double kSlowSeconds = 0.2;
+
 private:
     struct Target {
-        double shiftSemitones = 0.0;
+        double shiftSemitones = 0.0;   // eased
+        double vibratoShift = 0.0;     // added after easing
+        double glideSeconds = kGlideSeconds;
         double gain = 1.0;
         double formantRatio = 1.0;
     };
 
-    Target targetAt(const EditSnapshot& edits, double outputSeconds, float sungPitch) const;
+    Target targetAt(const TimelineAudio& audio, const EditSnapshot& edits, double outputSeconds, double sourceSample,
+                    float sungPitch) const;
+    double slowPitch(const TimelineAudio& audio, const TracerNoteData& note, double sourceSample, float sungPitch) const;
 
     double mSampleRate = 44100.0;
     int mMaxFrames = 0;
