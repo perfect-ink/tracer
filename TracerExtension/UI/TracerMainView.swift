@@ -12,6 +12,7 @@ struct TracerMainView: View {
     @State private var pointsPerSecond: CGFloat = 120
     @State private var exportingMIDI = false
     @State private var confirmingClear = false
+    @State private var quantizing = false
     @State private var choosingAudio = false
     @State private var pendingImport: PendingImport?
     @State private var importing = false
@@ -66,12 +67,26 @@ struct TracerMainView: View {
             RecordingStatus(transport: editor.transport)
             Spacer()
             Group {
+                iconButton("arrow.uturn.backward", help: "Undo") { editor.undo() }
+                    .keyboardShortcut("z", modifiers: .command)
+                    .disabled(!editor.canUndo)
+                iconButton("arrow.uturn.forward", help: "Redo") { editor.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(!editor.canRedo)
+            }
+            VoltaDivider().frame(height: 18)
+            Group {
                 iconButton("scissors", help: "Split the selected notes at the playhead") { editor.splitSelected() }
                     .disabled(editor.selection.isEmpty)
                 iconButton("arrow.triangle.merge", help: "Merge the selected notes") { editor.mergeSelected() }
                     .disabled(!editor.canMerge)
                 iconButton("trash", help: "Delete the selected notes") { editor.deleteSelected() }
                     .disabled(editor.selection.isEmpty)
+                iconButton("metronome", help: "Quantize note timing to the beat grid") { quantizing = true }
+                    .disabled(editor.notes.isEmpty)
+                    .popover(isPresented: $quantizing, arrowEdge: .bottom) {
+                        QuantizeView(editor: editor) { quantizing = false }
+                    }
             }
             VoltaDivider().frame(height: 18)
             iconButton("minus.magnifyingglass", help: "Zoom out") { pointsPerSecond = max(20, pointsPerSecond / 1.5) }

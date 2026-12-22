@@ -6,6 +6,7 @@
 #include "KeyDetector.hpp"
 #include "HeldNotes.hpp"
 #include "LiveCorrector.hpp"
+#include "Quantize.hpp"
 #include "NoteStateMachine.hpp"
 #include "NoteTracer.hpp"
 #include "OfflineTracer.hpp"
@@ -345,6 +346,33 @@ void testRendererVibratoAndTransition() {
     check(near(detectHz(slide, 1.15), midiToHz(59.0), 4.0), "and lands on B3 after it");
 }
 
+void testQuantize() {
+    const double sixteenth = quantizeGridSeconds(120.0, 16);
+    check(near(sixteenth, 0.125, 1e-12), "a sixteenth at 120 BPM is 125 ms");
+    check(near(quantizeGridSeconds(90.0, 4), 60.0 / 90.0, 1e-12), "a quarter note is one beat");
+
+    const double starts[] = {0.04, 0.53, 1.19, 2.0, 3.311};
+    bool onGrid = true, endsKept = true;
+    for (double start : starts) {
+        QuantizedSpan span = quantizeSpan(start, start + 0.4, sixteenth, 1.0, false, 0.03);
+        double steps = span.start / sixteenth;
+        onGrid = onGrid && near(steps, std::round(steps), 1e-9);
+        endsKept = endsKept && near(span.end, start + 0.4, 1e-12);
+    }
+    check(onGrid, "at 100% every quantized start lands on the grid");
+    check(endsKept, "and the ends stay put, stretching the notes");
+
+    QuantizedSpan half = quantizeSpan(0.53, 0.9, sixteenth, 0.5, false, 0.03);
+    check(near(half.start, 0.515, 1e-9), "at 50% a start moves half way to the grid line");
+
+    QuantizedSpan kept = quantizeSpan(0.53, 0.9, sixteenth, 1.0, true, 0.03);
+    check(near(kept.start, 0.5, 1e-9) && near(kept.end - kept.start, 0.37, 1e-9), "keep length moves the end too");
+
+    QuantizedSpan tiny = quantizeSpan(0.11, 0.115, sixteenth, 1.0, false, 0.03);
+    check(tiny.end - tiny.start >= 0.03 - 1e-12, "a note moved past its own end keeps the minimum length");
+    check(quantizeSpan(0.5, 0.9, sixteenth, 0.0, false, 0.03).start == 0.5, "at 0% nothing moves");
+}
+
 void testScale() {
     using namespace scale;
     check(pitchClassMask(0, Major, 0) == 0b101010110101, "C major allows C D E F G A B");
@@ -630,6 +658,7 @@ int main() {
     testRendererTimeStretch();
     testRendererPassThrough();
     testRendererVibratoAndTransition();
+    testQuantize();
     testScale();
     testKeyDetection();
     testLiveCorrection();

@@ -42,7 +42,7 @@ struct NoteControlsView: View {
                       apply: @escaping (inout TracedNote, Double) -> Void) -> some View {
         VoltaKnob(label, spec: spec, value: Binding(
             get: { value },
-            set: { newValue in editor.updateSelected { apply(&$0, newValue) } }
+            set: { newValue in editor.updateSelected(coalescing: label) { apply(&$0, newValue) } }
         ))
     }
 }

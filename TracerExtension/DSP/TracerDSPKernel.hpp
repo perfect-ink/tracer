@@ -20,6 +20,7 @@
 #include "NoteTracer.hpp"
 #include "OfflineTracer.hpp"
 #include "PsolaRenderer.hpp"
+#include "Quantize.hpp"
 #include "Scale.hpp"
 #include "TimelineAudio.hpp"
 #include "TracerParameterAddresses.h"
@@ -240,6 +241,18 @@ public:
     int32_t detectKey(const double* weights) const {
         const keydetect::Key key = keydetect::detect(weights);
         return key.tonic < 0 ? -1 : key.tonic + (key.minor ? 12 : 0);
+    }
+
+    // Where a note lands when quantized to `division` notes at the host
+    // tempo (see Quantize.hpp).
+    QuantizedSpan quantizeNote(double start, double end, int32_t division, double amount, bool keepLength,
+                               double minimumLength) const {
+        return quantizeSpan(start, end, quantizeGridSeconds(hostTempo(), division), amount, keepLength, minimumLength);
+    }
+
+    // The grid line nearest `seconds`, for snapping drags.
+    double snapTime(double seconds, int32_t division) const {
+        return snapToGrid(seconds, quantizeGridSeconds(hostTempo(), division));
     }
 
     // Samples of delay the current mode adds; the AU reports it to the host.

@@ -23,6 +23,7 @@ struct PianoRollView: View {
     @State private var marquee: CGRect?
     @State private var hoverHandle: PianoRollLayout.Handle?
     @FocusState private var focused: Bool
+    @AppStorage(QuantizeSettings.divisionKey) private var quantizeDivision = QuantizeSettings.defaultDivision
 
     private struct DragState {
         let handle: PianoRollLayout.Handle
@@ -141,15 +142,31 @@ struct PianoRollView: View {
         }
         // Edges stretch only the note grabbed; the body moves the selection.
         let moving = handle == .body ? editor.selectedNotes : [note]
+        editor.checkpoint()
         drag = DragState(handle: handle, origin: Dictionary(uniqueKeysWithValues: moving.map { ($0.id, $0) }))
     }
 
     private func continueDrag(_ value: DragGesture.Value) {
         guard let drag else { return }
-        let seconds = Double(value.translation.width / pointsPerSecond)
+        var seconds = Double(value.translation.width / pointsPerSecond)
         let rows = Double(-value.translation.height / PianoRollLayout.rowHeight)
         let fine = NSEvent.modifierFlags.contains(.option)
         let semitones = fine ? rows : rows.rounded()
+        // Command snaps the moved start, or the dragged edge, to the quantize grid.
+        let snapping = NSEvent.modifierFlags.contains(.command)
+        if snapping {
+            switch drag.handle {
+            case .body:
+                if let earliest = drag.origin.values.map(\.start).min() {
+                    seconds = editor.snapTime(earliest + seconds, division: quantizeDivision) - earliest
+                }
+            case .endEdge, .startEdge:
+                if let original = drag.origin.values.first {
+                    let edge = drag.handle == .endEdge ? original.end : original.start
+                    seconds = editor.snapTime(edge + seconds, division: quantizeDivision) - edge
+                }
+            }
+        }
 
         editor.notes = editor.notes.map { note in
             guard let original = drag.origin[note.id] else { return note }

@@ -26,6 +26,9 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         didSet { needsPublish = true }
     }
     @Published var selection: Set<UUID> = []
+    /// Earlier note lists to go back to, newest last, and ones undone.
+    @Published private(set) var undoStack: [[TracedNote]] = []
+    @Published private(set) var redoStack: [[TracedNote]] = []
     /// The region being recorded right now, growing with the record head.
     @Published private(set) var liveRegion: RecordedRegion?
 
@@ -41,6 +44,10 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private let saveLock = NSLock()
     private var savedNotes: [TracedNote] = []
     private var savedRegions: [RecordedRegion] = []
+
+    /// What the last checkpoint was for and when, so one knob turn is one undo.
+    private var lastCheckpoint: (key: String, time: TimeInterval)?
+    private static let undoLimit = 100
 
     static let stateKey = "TracerSession"
     /// How long YIN's window lags behind the record head, for drawing open notes.
@@ -107,6 +114,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private func handle(_ event: TraceEvent) {
         switch EventKind(rawValue: event.kind) {
         case .segmentStart:
+            // New audio replaces what older note lists pointed at.
+            clearHistory()
             liveRegion = RecordedRegion(start: event.time, end: event.time)
             segmentNotes = []
         case .segmentEnd:
@@ -165,6 +174,57 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         saveLock.unlock()
     }
 
+    // MARK: - Undo
+
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+
+    /*
+     Remembers the notes as they are now, before an edit. A gesture or
+     command calls this once at its start; changes with the same
+     `coalescing` key less than a second apart (one knob being turned)
+     share one checkpoint.
+     */
+    func checkpoint(coalescing key: String? = nil) {
+        let now = CACurrentMediaTime()
+        if let key, let last = lastCheckpoint, last.key == key, now - last.time < 1 {
+            lastCheckpoint = (key, now)
+            return
+        }
+        lastCheckpoint = key.map { ($0, now) }
+        undoStack.append(notes)
+        if undoStack.count > Self.undoLimit {
+            undoStack.removeFirst()
+        }
+        redoStack = []
+    }
+
+    func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(notes)
+        restoreNotes(previous)
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(notes)
+        restoreNotes(next)
+    }
+
+    private func restoreNotes(_ restored: [TracedNote]) {
+        lastCheckpoint = nil
+        notes = restored
+        selection = selection.intersection(restored.map(\.id))
+    }
+
+    /// Recording, importing audio, clearing or loading a session changes the
+    /// audio the notes play, so older note lists can't come back.
+    private func clearHistory() {
+        undoStack = []
+        redoStack = []
+        lastCheckpoint = nil
+    }
+
     // MARK: - Editing
 
     var selectedNotes: [TracedNote] { notes.filter { selection.contains($0.id) } }
@@ -176,7 +236,9 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     }
 
     /// Applies `change` to every selected note.
-    func updateSelected(_ change: (inout TracedNote) -> Void) {
+    /// `coalescing` names the control, so a continuous turn is one undo step.
+    func updateSelected(coalescing key: String? = nil, _ change: (inout TracedNote) -> Void) {
+        checkpoint(coalescing: key)
         notes = notes.map { note in
             guard selection.contains(note.id) else { return note }
             var edited = note
@@ -186,12 +248,19 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     }
 
     func deleteSelected() {
+        guard !selection.isEmpty else { return }
+        checkpoint()
         notes.removeAll { selection.contains($0.id) }
         selection = []
     }
 
     /// Splits `note` at playback time `time`.
     func split(_ note: TracedNote, at time: Double) {
+        checkpoint()
+        splitWithoutCheckpoint(note, at: time)
+    }
+
+    private func splitWithoutCheckpoint(_ note: TracedNote, at time: Double) {
         guard let index = notes.firstIndex(where: { $0.id == note.id }),
               let parts = note.split(at: time) else { return }
         notes.replaceSubrange(index...index, with: [parts.0, parts.1])
@@ -200,10 +269,12 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
 
     /// Splits each selected note at the playhead if it's inside, else in the middle.
     func splitSelected() {
+        guard !selection.isEmpty else { return }
+        checkpoint()
         for note in selectedNotes {
             let playhead = transport.playhead
             let time = playhead > note.start && playhead < note.end ? playhead : (note.start + note.end) / 2
-            split(note, at: time)
+            splitWithoutCheckpoint(note, at: time)
         }
     }
 
@@ -213,12 +284,40 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     func mergeSelected() {
         let chosen = selectedNotes.sorted { $0.start < $1.start }
         guard var merged = chosen.first, chosen.count >= 2 else { return }
+        checkpoint()
         for note in chosen.dropFirst() {
             merged = merged.merged(with: note)
         }
         notes.removeAll { selection.contains($0.id) }
         notes.append(merged)
         selection = [merged.id]
+    }
+
+    // MARK: - Quantize
+
+    /// Grid sizes offered, as note values (4 = quarter notes).
+    static let quantizeDivisions = [4, 8, 16, 32]
+
+    /// Moves the selected notes' starts (all notes when none are selected)
+    /// towards the beat grid at the host tempo. See Quantize.hpp.
+    func quantize(division: Int, amount: Double, keepLength: Bool) {
+        guard let audioUnit, !notes.isEmpty else { return }
+        checkpoint()
+        let all = selection.isEmpty
+        notes = notes.map { note in
+            guard all || selection.contains(note.id) else { return note }
+            let span = audioUnit.kernel.quantizeNote(note.start, note.end, Int32(division), amount, keepLength,
+                                                     TracedNote.minimumLength)
+            var quantized = note
+            quantized.start = span.start
+            quantized.end = span.end
+            return quantized
+        }
+    }
+
+    /// The grid line nearest `seconds`, for snapping a drag.
+    func snapTime(_ seconds: Double, division: Int) -> Double {
+        audioUnit?.kernel.snapTime(seconds, Int32(division)) ?? seconds
     }
 
     // MARK: - Importing
@@ -254,6 +353,11 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
 
         let region = RecordedRegion(start: Double(startSample) / sampleRate,
                                     end: Double(startSample + Int64(take.samples.count)) / sampleRate)
+        if settings.notesOnly {
+            checkpoint()
+        } else {
+            clearHistory()
+        }
         if !settings.addToExisting {
             notes = notes.removingNotes(sungIn: region, keeping: [])
         }
@@ -291,6 +395,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         selection = []
         curveCache = [:]
         transport.droppedAudio = false
+        clearHistory()
     }
 
     // MARK: - Pitch curves for drawing
@@ -423,6 +528,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             self.selection = []
             self.regions = session.regions
             self.notes = session.notes
+            self.clearHistory()
             self.publish()
         }
     }
