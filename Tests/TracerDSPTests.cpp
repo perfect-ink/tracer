@@ -520,6 +520,43 @@ void testLiveCorrection() {
     check(std::fabs(cents(detectHz(out, 0.6), 57.0)) < 8.0, "moving the formants keeps the pitch");
 }
 
+// Spectral centroid (Hz) of 4096 samples from `atSeconds`, by a plain DFT up to 4 kHz.
+double spectralCentroid(const std::vector<float>& signal, double atSeconds) {
+    const size_t n = 4096, start = (size_t)(atSeconds * kRate);
+    double weighted = 0.0, total = 0.0;
+    for (int bin = 1; bin * kRate / (double)n < 4000.0; ++bin) {
+        double re = 0.0, im = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            double window = 0.5 - 0.5 * std::cos(2.0 * M_PI * (double)i / (double)n);
+            double angle = 2.0 * M_PI * bin * (double)i / (double)n;
+            re += signal[start + i] * window * std::cos(angle);
+            im -= signal[start + i] * window * std::sin(angle);
+        }
+        double magnitude = std::sqrt(re * re + im * im);
+        weighted += magnitude * bin * kRate / (double)n;
+        total += magnitude;
+    }
+    return total > 0.0 ? weighted / total : 0.0;
+}
+
+void testLiveFormantCharacter() {
+    double centroids[3];
+    const double formants[3] = {-4.0, 0.0, 4.0};
+    for (int k = 0; k < 3; ++k) {
+        LiveCorrector corrector;
+        corrector.prepare(kRate, 512, false);
+        LiveCorrector::Settings settings;
+        settings.retuneMs = 0.0;
+        settings.formantSemitones = formants[k];
+        corrector.setSettings(settings);
+        std::vector<float> out = correctTone(corrector, 57.0, 1.0);
+        centroids[k] = spectralCentroid(out, 0.5);
+        check(std::fabs(cents(detectHz(out, 0.6), 57.0)) < 8.0, "a formant (throat) change keeps the pitch");
+    }
+    check(centroids[0] < centroids[1] - 20.0, "a longer throat (formant down) darkens the voice");
+    check(centroids[2] > centroids[1] + 20.0, "a shorter throat (formant up) brightens it");
+}
+
 void testLiveLatency() {
     for (bool lowLatency : {false, true}) {
         LiveCorrector corrector;
@@ -735,6 +772,7 @@ int main() {
     testKeyDetection();
     testLiveCorrection();
     testLiveLatency();
+    testLiveFormantCharacter();
     testMidiTarget();
     std::printf("\n%s (%d failed)\n", failures == 0 ? "All tests passed" : "Tests failed", failures);
     return failures == 0 ? 0 : 1;

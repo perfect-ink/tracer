@@ -38,6 +38,13 @@ struct LiveControlsView: View {
                     Button("Detect") { detectKey() }
                         .disabled(editor.notes.isEmpty)
                         .help("Set the key and scale from the traced notes")
+                    Menu("Character") {
+                        ForEach(LiveCharacter.all) { character in
+                            Button(character.name) { apply(character) }
+                        }
+                    }
+                    .fixedSize()
+                    .help("Set Retune Speed, Humanize and Formant to a starting point")
                     ParameterToggle(param: live.lowLatency)
                         .toggleStyle(.voltaSwitch)
                         .help("Reacts sooner, but can't follow pitches below about 190 Hz")
@@ -83,6 +90,12 @@ struct LiveControlsView: View {
         guard let detected = editor.detectedKey() else { return }
         key.value = AUValue(detected.tonic)
         scale.value = AUValue(detected.minor ? LiveScaleNames.minorIndex : LiveScaleNames.majorIndex)
+    }
+
+    private func apply(_ character: LiveCharacter) {
+        live.retuneSpeed.value = character.retuneMs
+        live.humanize.value = character.humanize
+        live.formant.value = character.formant
     }
 
     private func toggle(_ pitchClass: Int, presetMask: UInt16?) {
