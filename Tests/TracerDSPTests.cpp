@@ -4,6 +4,7 @@
 
 #include "EditModel.hpp"
 #include "KeyDetector.hpp"
+#include "HeldNotes.hpp"
 #include "LiveCorrector.hpp"
 #include "NoteStateMachine.hpp"
 #include "NoteTracer.hpp"
@@ -357,6 +358,48 @@ void testLiveLatency() {
     check(std::fabs(cents(detectHz(out, 0.6), 69.0)) < 5.0, "low-latency mode corrects A4 too");
 }
 
+void testMidiTarget() {
+    HeldNotes held;
+    check(held.current() == -1, "with no keys held there's no MIDI target");
+    held.handleMidi(0x90, 52, 100);  // E3 on
+    held.handleMidi(0x91, 60, 90);   // C4 on, channel 2
+    check(held.current() == 60, "the newest key held wins");
+    held.handleMidi(0x91, 60, 0);    // note on at velocity 0 is a release
+    check(held.current() == 52, "releasing it falls back to the key still held");
+    held.handleMidi(0x90, 55, 80);
+    held.handleMidi(0x80, 52, 0);
+    check(held.current() == 55, "releasing an older key keeps the newest");
+    held.handleMidi(0xB0, 123, 0);
+    check(held.current() == -1, "all notes off clears the held keys");
+    for (int note = 30; note < 50; ++note) {
+        held.noteOn(note);
+    }
+    check(held.current() == 49, "holding more keys than it tracks still follows the newest");
+
+    LiveCorrector corrector;
+    corrector.prepare(kRate, 512, false);
+    LiveCorrector::Settings settings;
+    settings.retuneMs = 0.0;
+    settings.midiNote = 52;  // E3
+    corrector.setSettings(settings);
+    std::vector<float> out = correctTone(corrector, 57.0, 1.0);
+    check(std::fabs(cents(detectHz(out, 0.6), 52.0)) < 8.0, "holding E3 while A3 is sung makes the output E3");
+    check(corrector.targetNote() == 52.0, "and the meter shows E3 as the target");
+
+    settings.midiNote = -1;
+    settings.passThrough = true;
+    corrector.setSettings(settings);
+    corrector.reset();
+    out = correctTone(corrector, 57.3, 1.0);
+    check(std::fabs(cents(detectHz(out, 0.6), 57.3)) < 8.0, "with Pass Through and no key held, the pitch stays as sung");
+
+    settings.passThrough = false;
+    corrector.setSettings(settings);
+    corrector.reset();
+    out = correctTone(corrector, 57.3, 1.0);
+    check(std::fabs(cents(detectHz(out, 0.6), 57.0)) < 5.0, "otherwise it falls back to the scale");
+}
+
 void testOfflineTracer() {
     // A3 for 0.5 s, 0.2 s of silence, then C4 for 0.5 s, imported at 2 s.
     std::vector<float> samples((size_t)(1.2 * kRate), 0.0f);
@@ -504,6 +547,7 @@ int main() {
     testKeyDetection();
     testLiveCorrection();
     testLiveLatency();
+    testMidiTarget();
     std::printf("\n%s (%d failed)\n", failures == 0 ? "All tests passed" : "Tests failed", failures);
     return failures == 0 ? 0 : 1;
 }

@@ -6,7 +6,7 @@ import CoreMIDI
 /// app session.
 final class VirtualMIDIOutput {
     private var client = MIDIClientRef()
-    private var source = MIDIEndpointRef()
+    private(set) var source = MIDIEndpointRef()
 
     init(name: String) {
         MIDIClientCreateWithBlock(name as CFString, &client, nil)

@@ -2,19 +2,23 @@ import AudioToolbox
 import SwiftUI
 import VoltaNative
 
-/// Live mode: key and scale, the notes they allow, and the correction knobs.
+/// Live mode: key and scale, the notes they allow, what to do without a
+/// MIDI key held, and the correction knobs.
 /// Every control is an AU parameter, so hosts can automate and save them.
 struct LiveControlsView: View {
     var live: ObservableAUParameterGroup
     @ObservedObject var key: ObservableAUParameter
     @ObservedObject var scale: ObservableAUParameter
+    @ObservedObject var midiFallback: ObservableAUParameter
     @ObservedObject var editor: TracerEditor
+    @Environment(\.voltaPalette) private var palette
 
     @MainActor
     init(parameterTree: ObservableAUParameterGroup, editor: TracerEditor) {
         live = parameterTree.live
         key = live.key
         scale = live.scale
+        midiFallback = live.midiFallback
         self.editor = editor
     }
 
@@ -38,7 +42,19 @@ struct LiveControlsView: View {
                         .toggleStyle(.voltaSwitch)
                         .help("Reacts sooner, but can't follow pitches below about 190 Hz")
                 }
-                noteRow
+                HStack(spacing: 12) {
+                    noteRow
+                    HStack(spacing: 6) {
+                        Text("Without MIDI")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondary)
+                        VoltaSelect("Without MIDI",
+                                    options: LiveScaleNames.midiFallbacks.enumerated().map { VoltaOption($1, value: $0) },
+                                    selection: indexBinding(midiFallback))
+                            .frame(width: 120)
+                    }
+                    .help("A key held on Tracer's MIDI input sets the note to sing; this is what happens when none is held")
+                }
             }
             ParameterKnob(param: live.retuneSpeed)
             ParameterKnob(param: live.humanize)

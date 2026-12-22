@@ -62,7 +62,12 @@ void LiveCorrector::analyze() {
     hop.index = ++mHopCount;
     if (voiced) {
         const double pitch = result.pitch;
-        const double target = scale::nearestNote(pitch, mSettings.scaleMask);
+        double target = pitch;
+        if (mSettings.midiNote >= 0) {
+            target = (double)mSettings.midiNote;
+        } else if (!mSettings.passThrough) {
+            target = scale::nearestNote(pitch, mSettings.scaleMask);
+        }
         const int targetNote = (int)std::lround(target);
         mHeldSeconds = targetNote == mHeldNote ? mHeldSeconds + hopSeconds : 0.0;
         mHeldNote = targetNote;

@@ -20,6 +20,7 @@ final class AudioEngineHarness: ObservableObject {
     private var tracerUnit: AVAudioUnit?
     private let transport = HarnessTransport()
     private let virtualMIDIOutput = VirtualMIDIOutput(name: "Tracer")
+    private var midiInput: SystemMIDIInput?
 
     // Mirrors TracerParameterAddress in the extension.
     private static let modeAddress: AUParameterAddress = 6
@@ -125,6 +126,7 @@ final class AudioEngineHarness: ObservableObject {
 
         engine.attach(unit)
         setUpMIDIOutput(on: unit)
+        setUpMIDIInput(on: unit.auAudioUnit)
         transport.install(on: unit.auAudioUnit)
         tracerUnit = unit
         pluginView = await withCheckedContinuation { continuation in
@@ -141,6 +143,18 @@ final class AudioEngineHarness: ObservableObject {
                 self?.handleMIDI(bytes: bytes)
             }
             return noErr
+        }
+    }
+
+    /// Keys from any MIDI device go to Tracer's MIDI input, where Live mode
+    /// uses the held key as its target. The schedule block only exists while
+    /// the engine has render resources, so it's read for every message.
+    private func setUpMIDIInput(on unit: AUAudioUnit) {
+        nonisolated(unsafe) let unit = unit
+        midiInput = SystemMIDIInput(name: "Tracer", excluding: virtualMIDIOutput.source) { status, data1, data2 in
+            guard let schedule = unit.scheduleMIDIEventBlock else { return }
+            let bytes = [status, data1, data2]
+            schedule(AUEventSampleTimeImmediate, 0, bytes.count, bytes)
         }
     }
 

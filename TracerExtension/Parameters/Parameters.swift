@@ -11,6 +11,8 @@ enum LiveScaleNames {
     static let customIndex = scales.count - 1
     static let majorIndex = 1
     static let minorIndex = 2
+    /// What Live mode does when no key is held on the MIDI input.
+    static let midiFallbacks = ["Scale", "Pass Through"]
 
     /// The identifier of the Custom scale's on/off parameter for one pitch class (0 = C).
     static func noteIdentifier(_ pitchClass: Int) -> String { "scaleNote\(pitchClass)" }
@@ -102,6 +104,15 @@ let TracerParameterSpecs = ParameterTreeSpec {
             units: .boolean,
             valueRange: 0.0...1.0,
             defaultValue: 0.0
+        )
+        ParameterSpec(
+            address: .midiFallback,
+            identifier: "midiFallback",
+            name: "Without MIDI",
+            units: .indexed,
+            valueRange: 0.0...1.0,
+            defaultValue: 0.0,
+            valueStrings: LiveScaleNames.midiFallbacks
         )
         ParameterGroupSpec(identifier: "scaleNotes", name: "Custom Scale", children: (0..<12).map { pitchClass in
             ParameterSpec(

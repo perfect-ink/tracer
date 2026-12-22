@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "EditModel.hpp"
+#include "HeldNotes.hpp"
 #include "HopAnalysis.hpp"
 #include "KeyDetector.hpp"
 #include "LiveCorrector.hpp"
@@ -172,6 +173,9 @@ public:
             case TracerParameterAddress::lowLatency:
                 mLowLatency = value >= 0.5f;
                 break;
+            case TracerParameterAddress::midiFallback:
+                mPassThrough = value >= 0.5f;
+                break;
             default:
                 if (int pitchClass = scaleNoteIndex(address); pitchClass >= 0) {
                     const auto bit = (uint16_t)(1u << pitchClass);
@@ -209,6 +213,8 @@ public:
                 return (AUValue)mLiveSettings.formantSemitones;
             case TracerParameterAddress::lowLatency:
                 return mLowLatency ? 1.0f : 0.0f;
+            case TracerParameterAddress::midiFallback:
+                return mPassThrough ? 1.0f : 0.0f;
             default:
                 if (int pitchClass = scaleNoteIndex(address); pitchClass >= 0) {
                     return (mCustomScale >> pitchClass) & 1u ? 1.0f : 0.0f;
@@ -414,8 +420,47 @@ public:
                 handleParameterEvent(now, event->parameter);
                 break;
 
+            // Keys held on the MIDI input set Live mode's target note.
+            case AURenderEventMIDI:
+                if (event->MIDI.length > 0) {
+                    mHeldNotes.handleMidi(event->MIDI.data[0], event->MIDI.length > 1 ? event->MIDI.data[1] : 0,
+                                          event->MIDI.length > 2 ? event->MIDI.data[2] : 0);
+                }
+                break;
+
+            case AURenderEventMIDIEventList:
+                handleEventList(event->MIDIEventList.eventList);
+                break;
+
             default:
                 break;
+        }
+    }
+
+    /*
+     Universal MIDI Packets, for hosts that speak MIDI 2.0 to the AU: MIDI 1.0
+     channel voice (type 2, one word) and MIDI 2.0 channel voice (type 4, two
+     words, where a note on always sounds). Other message types are skipped
+     by their size.
+     */
+    void handleEventList(const MIDIEventList& list) {
+        const MIDIEventPacket* packet = &list.packet[0];
+        for (UInt32 p = 0; p < list.numPackets; ++p) {
+            for (UInt32 w = 0; w < packet->wordCount;) {
+                const UInt32 word = packet->words[w];
+                const UInt32 type = word >> 28;
+                const auto status = (uint8_t)((word >> 16) & 0xFF);
+                const auto note = (uint8_t)((word >> 8) & 0x7F);
+                if (type == 0x2) {
+                    mHeldNotes.handleMidi(status, note, (uint8_t)(word & 0x7F));
+                } else if (type == 0x4 && w + 1 < packet->wordCount) {
+                    const auto velocity = (uint8_t)std::max<UInt32>(1, packet->words[w + 1] >> 25);
+                    mHeldNotes.handleMidi(status, note, velocity);
+                }
+                static constexpr UInt32 kWordsForType[16] = {1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4};
+                w += kWordsForType[type];
+            }
+            packet = reinterpret_cast<const MIDIEventPacket*>(&packet->words[packet->wordCount]);
         }
     }
 
@@ -478,6 +523,8 @@ private:
         settings.scaleMask = scale::pitchClassMask(mLiveKey, mLiveScale, mCustomScale);
         settings.gateDb = mGateThresholdDb;
         settings.sensitivity = mSensitivity;
+        settings.midiNote = mHeldNotes.current();
+        settings.passThrough = mPassThrough;
         corrector->setSettings(settings);
 
         corrector->process(input, output, (int)frameCount, mBypassed);
@@ -621,6 +668,8 @@ private:
     int mLiveScale = scale::Chromatic;
     uint16_t mCustomScale = scale::kAllNotes;
     bool mLowLatency = false;
+    bool mPassThrough = false;
+    HeldNotes mHeldNotes;
     std::shared_ptr<TracerEditorState> mEditor;
     NoteTracer mNoteTracer;
     PsolaRenderer mRenderer;

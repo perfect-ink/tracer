@@ -11,8 +11,9 @@
  LiveCorrector
 
  Auto-Tune style correction of the incoming vocal, with no recording first.
- Every hop it detects the sung pitch (YIN), picks the nearest note the key
- and scale allow, and eases a pitch shift towards it at the Retune Speed;
+ Every hop it detects the sung pitch (YIN), picks a target (the note held
+ on the MIDI input if there is one, otherwise the nearest note the key and
+ scale allow, or the sung pitch itself with Pass Through), and eases a pitch shift towards it at the Retune Speed;
  Humanize slows that easing down on held notes so they keep some natural
  movement. A streaming TD-PSOLA pass (the same grains as PsolaRenderer, via
  PsolaGrain.hpp) applies the shift, and the Formant setting moves the
@@ -35,6 +36,11 @@ public:
         double formantSemitones = 0.0;
         double gateDb = -40.0;
         double sensitivity = 0.5;
+        // A note held on the MIDI input, or -1. It overrides the scale.
+        int midiNote = -1;
+        // With no MIDI note held, leave the pitch as sung instead of
+        // snapping it to the scale.
+        bool passThrough = false;
     };
 
     static constexpr double kHumanizeMaxMs = 400.0;

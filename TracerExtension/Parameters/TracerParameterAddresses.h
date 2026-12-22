@@ -32,5 +32,8 @@ typedef NS_ENUM(AUParameterAddress, TracerParameterAddress) {
     scaleNoteGSharp = 21,
     scaleNoteA = 22,
     scaleNoteASharp = 23,
-    scaleNoteB = 24
+    scaleNoteB = 24,
+    // With no key held on the MIDI input: 0 = snap to the scale, 1 = pass
+    // the pitch through as sung.
+    midiFallback = 25
 };
