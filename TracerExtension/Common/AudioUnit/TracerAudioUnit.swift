@@ -9,6 +9,8 @@ public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
     /// The traced notes and recorded audio, kept for the life of the plugin
     /// and saved with its state.
     private(set) lazy var editor = TracerEditor(audioUnit: self)
+    /// Whether the kernel has been given the host's sample rate yet.
+    private(set) var kernelInitialized = false
 
     private var outputBus: AUAudioUnitBus?
     private var _inputBusses: AUAudioUnitBusArray!
@@ -121,10 +123,16 @@ public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
         // Recording and playback follow the host timeline.
         kernel.setTransportStateBlock(self.transportStateBlock)
         kernel.setMusicalContextBlock(self.musicalContextBlock)
-        kernel.initialize(Int32(inputChannelCount), Int32(outputChannelCount), outputBus!.format.sampleRate)
+        // A recording made at another rate is carried over and converted, so
+        // it keeps its pitch and timing.
+        let sampleRate = outputBus!.format.sampleRate
+        let carried = kernelInitialized && kernel.sampleRate() != sampleRate ? editor.encodedSession() : nil
+        kernel.initialize(Int32(inputChannelCount), Int32(outputChannelCount), sampleRate)
+        kernelInitialized = true
         processHelper?.setChannelCount(UInt32(inputChannelCount), UInt32(outputChannelCount))
 
         try super.allocateRenderResources()
+        editor.renderResourcesDidAllocate(carrying: carried)
     }
 
     // Deallocate resources allocated in allocateRenderResources().

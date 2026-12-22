@@ -21,6 +21,7 @@
 #include "OfflineTracer.hpp"
 #include "PsolaRenderer.hpp"
 #include "Quantize.hpp"
+#include "Resampler.hpp"
 #include "Scale.hpp"
 #include "TimelineAudio.hpp"
 #include "TracerParameterAddresses.h"
@@ -357,6 +358,17 @@ public:
 
     void loadAudio(int64_t start, const float* samples, int64_t count) { mEditor->audio.loadAudio(start, samples, count); }
     void loadCurve(int64_t firstHop, const float* values, int64_t count) { mEditor->audio.loadCurve(firstHop, values, count); }
+
+    // Converts a take saved at `fromRate` to `toRate` (see Resampler.hpp). Main thread.
+    void resampleAudio(const float* input, int64_t inputCount, int64_t inputStart, double fromRate, double toRate,
+                       float* output, int64_t outputStart, int64_t outputCount) const {
+        resample::audio(input, inputCount, inputStart, fromRate, toRate, output, outputStart, outputCount);
+    }
+    void resampleCurve(const float* input, int64_t inputCount, int64_t inputFirstHop, double fromRate, double toRate,
+                       float* output, int64_t outputFirstHop, int64_t outputCount) const {
+        resample::curve(input, inputCount, inputFirstHop, fromRate, toRate, kHopSize, output, outputFirstHop,
+                        outputCount);
+    }
     void copyAudio(int64_t start, float* out, int64_t count) const { mEditor->audio.copyAudio(start, out, count); }
     void copyCurve(int64_t firstHop, float* out, int64_t count) const {
         for (int64_t i = 0; i < count; ++i) {

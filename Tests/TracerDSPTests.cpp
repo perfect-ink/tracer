@@ -7,6 +7,7 @@
 #include "HeldNotes.hpp"
 #include "LiveCorrector.hpp"
 #include "Quantize.hpp"
+#include "Resampler.hpp"
 #include "NoteStateMachine.hpp"
 #include "NoteTracer.hpp"
 #include "OfflineTracer.hpp"
@@ -373,6 +374,47 @@ void testQuantize() {
     check(quantizeSpan(0.5, 0.9, sixteenth, 0.0, false, 0.03).start == 0.5, "at 0% nothing moves");
 }
 
+void testResample() {
+    // One second of A3 recorded at 44.1 kHz, starting at sample 4410 (0.1 s).
+    const double from = 44100.0, to = kRate;
+    const int64_t count = 44100, start = 4410;
+    std::vector<float> input((size_t)count);
+    for (int64_t i = 0; i < count; ++i) {
+        input[(size_t)i] = (float)(0.5 * std::sin(2.0 * M_PI * 220.0 * (double)i / from));
+    }
+    const int64_t outStart = std::llround((double)start * to / from);
+    const int64_t outCount = std::llround((double)count * to / from);
+    check(outStart == 4800 && outCount == 48000, "a take keeps its start time and length at the new rate");
+
+    std::vector<float> output((size_t)outCount);
+    resample::audio(input.data(), count, start, from, to, output.data(), outStart, outCount);
+    check(near(detectHz(output, 0.5), 220.0, 0.5), "a tone recorded at 44.1 kHz keeps its pitch at 48 kHz");
+    check(near(rms(output, 0.2, 0.8), 0.5 / std::sqrt(2.0), 0.01), "and its level");
+
+    std::vector<float> down((size_t)count);
+    resample::audio(output.data(), outCount, outStart, to, from, down.data(), start, count);
+    double error = 0.0;
+    for (int64_t i = 2000; i < count - 2000; ++i) {
+        error = std::max(error, (double)std::fabs(down[(size_t)i] - input[(size_t)i]));
+    }
+    check(error < 0.01, "converting back to 44.1 kHz returns the original samples");
+
+    // A curve of 0 (unvoiced) then A3: the switch keeps its time.
+    const int hop = TimelineAudio::kHopSize;
+    std::vector<float> curve(100);
+    for (int i = 0; i < 100; ++i) curve[(size_t)i] = i < 50 ? 0.0f : 57.0f;
+    const int64_t outHops = 110;
+    std::vector<float> curveOut((size_t)outHops);
+    resample::curve(curve.data(), 100, 0, from, to, hop, curveOut.data(), 0, outHops);
+    int switchHop = -1;
+    for (int i = 0; i < outHops; ++i) {
+        if (curveOut[(size_t)i] > 0.0f) { switchHop = i; break; }
+    }
+    const double switchSeconds = 50.0 * hop / from;
+    check(std::fabs(switchHop * hop / to - switchSeconds) <= (double)hop / to, "the pitch curve keeps its timing");
+    check(curveOut[105] == 57.0f, "and its values");
+}
+
 void testScale() {
     using namespace scale;
     check(pitchClassMask(0, Major, 0) == 0b101010110101, "C major allows C D E F G A B");
@@ -659,6 +701,7 @@ int main() {
     testRendererPassThrough();
     testRendererVibratoAndTransition();
     testQuantize();
+    testResample();
     testScale();
     testKeyDetection();
     testLiveCorrection();

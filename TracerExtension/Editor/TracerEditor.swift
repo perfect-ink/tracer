@@ -44,6 +44,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private let saveLock = NSLock()
     private var savedNotes: [TracedNote] = []
     private var savedRegions: [RecordedRegion] = []
+    /// A session the host restored before audio started; see `restore(from:)`.
+    private var pendingSession: Data?
 
     /// What the last checkpoint was for and when, so one knob turn is one undo.
     private var lastCheckpoint: (key: String, time: TimeInterval)?
@@ -463,6 +465,46 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         var curve: Data
     }
 
+    /// A take recorded at `from` Hz, converted to `to` Hz: same start time,
+    /// length, pitch and pitch curve. See Resampler.hpp.
+    private static func resampled(take: (start: Int64, samples: [Float], firstHop: Int64, curve: [Float]),
+                                  from: Double, to: Double, audioUnit: TracerAudioUnit)
+        -> (Int64, [Float], Int64, [Float]) {
+        let ratio = to / from
+        let start = Int64((Double(take.start) * ratio).rounded())
+        let count = Int64((Double(take.samples.count) * ratio).rounded())
+        var samples = [Float](repeating: 0, count: Int(count))
+        take.samples.withUnsafeBufferPointer { input in
+            samples.withUnsafeMutableBufferPointer { output in
+                audioUnit.kernel.resampleAudio(input.baseAddress, Int64(input.count), take.start, from, to,
+                                     output.baseAddress, start, count)
+            }
+        }
+        let hop = Int64(audioUnit.kernel.hopSize())
+        let firstHop = start / hop
+        let hopCount = max(0, (start + count + hop - 1) / hop - firstHop)
+        var curve = [Float](repeating: 0, count: Int(hopCount))
+        take.curve.withUnsafeBufferPointer { input in
+            curve.withUnsafeMutableBufferPointer { output in
+                audioUnit.kernel.resampleCurve(input.baseAddress, Int64(input.count), take.firstHop, from, to,
+                                     output.baseAddress, firstHop, hopCount)
+            }
+        }
+        return (start, samples, firstHop, curve)
+    }
+
+    /// Called once the kernel knows the host's sample rate: loads a session
+    /// that arrived before it, or `carried` (the recording as it was before
+    /// the rate changed), converting the audio to the new rate.
+    func renderResourcesDidAllocate(carrying carried: Data?) {
+        saveLock.lock()
+        let pending = pendingSession
+        saveLock.unlock()
+        if let session = carried ?? pending {
+            restore(from: session)
+        }
+    }
+
     private struct Session: Codable {
         var version = 1
         var sampleRate: Double
@@ -477,7 +519,10 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         saveLock.lock()
         let notes = savedNotes
         let regions = savedRegions
+        let pending = pendingSession
         saveLock.unlock()
+        // A session restored before the host started audio hasn't been loaded yet.
+        if let pending { return pending }
 
         let sampleRate = audioUnit.kernel.sampleRate()
         let hop = Int64(audioUnit.kernel.hopSize())
@@ -503,25 +548,45 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         return try? PropertyListEncoder().encode(session)
     }
 
-    /// Restores a saved session. Runs on the main thread.
+    /// Restores a saved session. If the host hasn't started audio yet, the
+    /// session waits for `renderResourcesDidAllocate()`, so its audio is
+    /// placed at the sample rate the host actually runs at.
     func restore(from data: Data) {
+        guard let audioUnit else { return }
+        guard audioUnit.kernelInitialized else {
+            saveLock.lock()
+            pendingSession = data
+            saveLock.unlock()
+            return
+        }
         guard let session = try? PropertyListDecoder().decode(Session.self, from: data) else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, let audioUnit = self.audioUnit else { return }
             audioUnit.kernel.clearRecording(CACurrentMediaTime())
+            let rate = audioUnit.kernel.sampleRate()
+            let from = session.sampleRate > 0 ? session.sampleRate : rate
             for take in session.takes {
                 var pcm = [Int16](repeating: 0, count: take.audio.count / MemoryLayout<Int16>.size)
                 _ = pcm.withUnsafeMutableBytes { take.audio.copyBytes(to: $0) }
-                let samples = pcm.map { Float(Int16(littleEndian: $0)) / Float(Int16.max) }
-                samples.withUnsafeBufferPointer {
-                    audioUnit.kernel.loadAudio(take.startSample, $0.baseAddress, Int64($0.count))
-                }
+                var samples = pcm.map { Float(Int16(littleEndian: $0)) / Float(Int16.max) }
                 var curve = [Float](repeating: 0, count: take.curve.count / MemoryLayout<Float>.size)
                 _ = curve.withUnsafeMutableBytes { take.curve.copyBytes(to: $0) }
+                var startSample = take.startSample
+                var firstHop = take.firstHop
+                if from != rate {
+                    (startSample, samples, firstHop, curve) = Self.resampled(take: (take.startSample, samples, take.firstHop, curve),
+                                                                             from: from, to: rate, audioUnit: audioUnit)
+                }
+                samples.withUnsafeBufferPointer {
+                    audioUnit.kernel.loadAudio(startSample, $0.baseAddress, Int64($0.count))
+                }
                 curve.withUnsafeBufferPointer {
-                    audioUnit.kernel.loadCurve(take.firstHop, $0.baseAddress, Int64($0.count))
+                    audioUnit.kernel.loadCurve(firstHop, $0.baseAddress, Int64($0.count))
                 }
             }
+            self.saveLock.lock()
+            self.pendingSession = nil
+            self.saveLock.unlock()
             self.openNotes = [:]
             self.curveCache = [:]
             self.liveRegion = nil
