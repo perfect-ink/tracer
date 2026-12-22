@@ -13,11 +13,6 @@ enum LiveScaleNames {
     static let minorIndex = 2
     /// What Live mode does when no key is held on the MIDI input.
     static let midiFallbacks = ["Scale", "Pass Through"]
-    /// Harmony intervals, as the steps parameter's values 0...14 (7 = off).
-    static let harmonySteps = ["Octave Below", "7th Below", "6th Below", "5th Below", "4th Below", "3rd Below",
-                               "2nd Below", "Off", "2nd Above", "3rd Above", "4th Above", "5th Above",
-                               "6th Above", "7th Above", "Octave Above"]
-    static let harmonyOff = 7
 
     /// The identifier of the Custom scale's on/off parameter for one pitch class (0 = C).
     static func noteIdentifier(_ pitchClass: Int) -> String { "scaleNote\(pitchClass)" }
@@ -119,36 +114,6 @@ let TracerParameterSpecs = ParameterTreeSpec {
             defaultValue: 0.0,
             valueStrings: LiveScaleNames.midiFallbacks
         )
-        ParameterGroupSpec(identifier: "harmony", name: "Harmony", children: [1, 2].flatMap { voice -> [NodeSpec] in
-            let first = voice == 1 ? TracerParameterAddress.harmony1Steps.rawValue : TracerParameterAddress.harmony2Steps.rawValue
-            return [
-                ParameterSpec(
-                    address: first,
-                    identifier: "harmony\(voice)Steps",
-                    name: "Harmony \(voice)",
-                    units: .indexed,
-                    valueRange: 0.0...AUValue(LiveScaleNames.harmonySteps.count - 1),
-                    defaultValue: AUValue(LiveScaleNames.harmonyOff),
-                    valueStrings: LiveScaleNames.harmonySteps
-                ),
-                ParameterSpec(
-                    address: first + 1,
-                    identifier: "harmony\(voice)Level",
-                    name: "Harmony \(voice) Level",
-                    units: .decibels,
-                    valueRange: -40.0...6.0,
-                    defaultValue: -6.0
-                ),
-                ParameterSpec(
-                    address: first + 2,
-                    identifier: "harmony\(voice)Pan",
-                    name: "Harmony \(voice) Pan",
-                    units: .pan,
-                    valueRange: -100.0...100.0,
-                    defaultValue: voice == 1 ? -50.0 : 50.0
-                ),
-            ]
-        })
         ParameterGroupSpec(identifier: "scaleNotes", name: "Custom Scale", children: (0..<12).map { pitchClass in
             ParameterSpec(
                 address: TracerParameterAddress.scaleNoteC.rawValue + AUParameterAddress(pitchClass),

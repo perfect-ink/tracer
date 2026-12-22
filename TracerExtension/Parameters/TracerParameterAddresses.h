@@ -35,13 +35,5 @@ typedef NS_ENUM(AUParameterAddress, TracerParameterAddress) {
     scaleNoteB = 24,
     // With no key held on the MIDI input: 0 = snap to the scale, 1 = pass
     // the pitch through as sung.
-    midiFallback = 25,
-    // Harmony voices in Live mode. Steps are indexed 0...14 for 7 scale
-    // steps below to 7 above, with 7 meaning off; level in dB, pan -100...100.
-    harmony1Steps = 26,
-    harmony1Level = 27,
-    harmony1Pan = 28,
-    harmony2Steps = 29,
-    harmony2Level = 30,
-    harmony2Pan = 31
+    midiFallback = 25
 };

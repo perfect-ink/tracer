@@ -66,9 +66,6 @@ struct LiveControlsView: View {
             ParameterKnob(param: live.retuneSpeed)
             ParameterKnob(param: live.humanize)
             ParameterKnob(param: live.formant)
-            VoltaDivider().frame(height: 48)
-            HarmonyVoiceView(voice: 1, harmony: live.harmony)
-            HarmonyVoiceView(voice: 2, harmony: live.harmony)
         }
     }
 
@@ -151,40 +148,5 @@ private struct ScaleNoteButton: View {
         .accessibilityLabel(title)
         .accessibilityAddTraits(isOn ? .isSelected : [])
         .help(isOn ? "\(title) is in the scale" : "\(title) is left out")
-    }
-}
-
-/// One harmony voice: its interval from the sung note, in scale steps, and,
-/// once it's on, its level and pan.
-private struct HarmonyVoiceView: View {
-    @ObservedObject var steps: ObservableAUParameter
-    let level: ObservableAUParameter
-    let pan: ObservableAUParameter
-    let voice: Int
-
-    @MainActor
-    init(voice: Int, harmony: ObservableAUParameterGroup) {
-        self.voice = voice
-        steps = harmony.children["harmony\(voice)Steps"] as! ObservableAUParameter
-        level = harmony.children["harmony\(voice)Level"] as! ObservableAUParameter
-        pan = harmony.children["harmony\(voice)Pan"] as! ObservableAUParameter
-    }
-
-    private var isOn: Bool { Int(steps.value.rounded()) != LiveScaleNames.harmonyOff }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            VoltaSelect("Harmony \(voice)",
-                        options: LiveScaleNames.harmonySteps.enumerated().map { VoltaOption($1, value: $0) },
-                        selection: Binding(get: { Int(steps.value.rounded()) }, set: { steps.value = AUValue($0) }))
-                .frame(width: 120)
-                .help("A harmony this many notes of the scale above or below the sung note")
-            if isOn {
-                HStack(spacing: 8) {
-                    ParameterKnob(param: level)
-                    ParameterKnob(param: pan)
-                }
-            }
-        }
     }
 }

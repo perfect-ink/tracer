@@ -557,46 +557,6 @@ void testLiveFormantCharacter() {
     check(centroids[2] > centroids[1] + 20.0, "a shorter throat (formant up) brightens it");
 }
 
-void testHarmony() {
-    const uint16_t cMajor = scale::pitchClassMask(0, scale::Major, 0);
-    check(scale::noteAtStep(57, 2, cMajor) == 60, "a third above A3 in C major is C4");
-    check(scale::noteAtStep(57, 7, cMajor) == 69, "seven steps up is the octave");
-    check(scale::noteAtStep(60, -2, cMajor) == 57, "a third below C4 is A3");
-    check(scale::noteAtStep(61, 1, cMajor) == 62, "from outside the scale, one step up is the next scale note");
-    check(scale::noteAtStep(60, 4, 0) == 64, "an empty scale counts semitones");
-
-    LiveCorrector corrector;
-    corrector.prepare(kRate, 512, false);
-    LiveCorrector::Settings settings;
-    settings.retuneMs = 0.0;
-    settings.scaleMask = cMajor;
-    settings.harmonySteps = {2, -2};
-    corrector.setSettings(settings);
-
-    const size_t count = kRate;
-    std::vector<float> input(count), lead(count), third(count), below(count);
-    for (size_t i = 0; i < count; ++i) {
-        double phase = 2.0 * M_PI * midiToHz(57.0) * (double)i / kRate;
-        input[i] = (float)(0.4 * std::sin(phase) + 0.2 * std::sin(2.0 * phase) + 0.1 * std::sin(3.0 * phase));
-    }
-    for (size_t at = 0; at < count; at += 256) {
-        float* harmonies[2] = {third.data() + at, below.data() + at};
-        corrector.process(input.data() + at, lead.data() + at, harmonies, (int)std::min<size_t>(256, count - at), false);
-    }
-    check(std::fabs(cents(detectHz(lead, 0.6), 57.0)) < 8.0, "the lead stays on A3");
-    check(std::fabs(cents(detectHz(third, 0.6), 60.0)) < 8.0, "a third above A3 in C major plays C4");
-    check(std::fabs(cents(detectHz(below, 0.6), 53.0)) < 8.0, "a third below plays F3");
-    check(near(rms(third, 0.4, 0.9), rms(lead, 0.4, 0.9), 0.08), "at about the lead's level");
-
-    settings.harmonySteps = {0, 0};
-    corrector.setSettings(settings);
-    for (size_t at = 0; at < 4096; at += 256) {
-        float* harmonies[2] = {third.data() + at, below.data() + at};
-        corrector.process(input.data() + at, lead.data() + at, harmonies, 256, false);
-    }
-    check(rms(third, 0.0, 0.08) == 0.0, "a voice that's off is silent");
-}
-
 void testLiveLatency() {
     for (bool lowLatency : {false, true}) {
         LiveCorrector corrector;
@@ -813,7 +773,6 @@ int main() {
     testLiveCorrection();
     testLiveLatency();
     testLiveFormantCharacter();
-    testHarmony();
     testMidiTarget();
     std::printf("\n%s (%d failed)\n", failures == 0 ? "All tests passed" : "Tests failed", failures);
     return failures == 0 ? 0 : 1;

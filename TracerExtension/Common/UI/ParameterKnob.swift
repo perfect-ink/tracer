@@ -31,9 +31,6 @@ struct ParameterKnob: View {
                             showsSign: true)
         case .hertz:
             return KnobSpec(range: range, defaultValue: Double(param.defaultValue), step: step, unitSuffix: " Hz")
-        case .pan:
-            // Negative is left, positive right.
-            return KnobSpec(range: range, defaultValue: Double(param.defaultValue), step: 1, showsSign: true)
         case .midiNoteNumber:
             return KnobSpec(range: range, defaultValue: Double(param.defaultValue), step: 1)
         default:

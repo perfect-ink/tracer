@@ -19,10 +19,6 @@
  PsolaGrain.hpp) applies the shift, and the Formant setting moves the
  formants or, at 0, keeps them where they were sung.
 
- Up to kMaxHarmonies harmony voices follow the corrected note at a number of
- scale steps above or below it (a third above is 2 steps), each from its own
- PSOLA pass over the same input.
-
  Streaming PSOLA has to see a little of the future (half an analysis window
  to know the pitch, and a grain's worth of samples past each mark), so the
  output runs latencySamples() behind the input. The low-latency setting
@@ -45,11 +41,7 @@ public:
         // With no MIDI note held, leave the pitch as sung instead of
         // snapping it to the scale.
         bool passThrough = false;
-        // Scale steps from the corrected note for each harmony voice; 0 = off.
-        std::array<int, 2> harmonySteps{0, 0};
     };
-
-    static constexpr int kMaxHarmonies = 2;
 
     static constexpr double kHumanizeMaxMs = 400.0;
     static constexpr double kGlideSeconds = 0.015;
@@ -69,12 +61,6 @@ public:
      the host's latency compensation stays right.
      */
     void process(const float* input, float* output, int frameCount, bool bypass);
-
-    /*
-     The same, plus each harmony voice into harmonyOutputs[v] (any can be
-     null). A voice that's off, or bypassed, writes silence.
-     */
-    void process(const float* input, float* output, float* const* harmonyOutputs, int frameCount, bool bypass);
 
     // The last analysed hop, for the UI meters: fractional MIDI pitch (0 when
     // unvoiced) and the note it is being pulled to.
@@ -106,22 +92,10 @@ private:
         int64_t index = -1;
         float pitch = 0.0f;  // fractional MIDI, 0 = unvoiced
         double shift = 0.0;  // semitones
-        // Each harmony's interval above the corrected note, in semitones.
-        std::array<float, kMaxHarmonies> harmony{};
-    };
-
-    // One PSOLA output: the lead (voice 0) or a harmony.
-    struct Voice {
-        std::vector<float> accumulator;
-        bool started = false;
-        double nextMark = 0.0;
-        int polarity = 0;
-        double formant = 1.0;
     };
 
     void analyze();
     const Hop* hopNear(int64_t position, double& shift) const;
-    void synthesize(Voice& voice, int harmony, int64_t blockStart, int frameCount, float* output);
 
     double mSampleRate = 48000.0;
     int mMaxFrames = 0;
@@ -147,5 +121,9 @@ private:
     double mDetectedPitch = 0.0;
     double mTargetNote = 0.0;
 
-    std::array<Voice, 1 + kMaxHarmonies> mVoices;
+    std::vector<float> mAccumulator;
+    bool mStarted = false;
+    double mNextMark = 0.0;
+    int mPolarity = 0;
+    double mFormant = 1.0;
 };
