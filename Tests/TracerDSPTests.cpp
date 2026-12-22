@@ -347,6 +347,34 @@ void testRendererVibratoAndTransition() {
     check(near(detectHz(slide, 1.15), midiToHz(59.0), 4.0), "and lands on B3 after it");
 }
 
+void testRendererDrawnCurve() {
+    auto audio = std::make_unique<TimelineAudio>();
+    recordTone(*audio, 57.0, 1.5);  // A3
+    PsolaRenderer renderer;
+    renderer.prepare(kRate, 512);
+
+    auto edits = singleNote(0.1, 1.4, 0.1, 1.4, 57.0, 57.0, 1.5);
+    edits->notes[0].drawnOffset = 0;
+    edits->notes[0].drawnCount = 20;
+    for (int i = 0; i < 20; ++i) edits->drawn[(size_t)i] = 2.0f;  // a flat line at B3
+    std::vector<float> drawn = renderSpan(renderer, *audio, *edits, 1.5);
+    check(near(detectHz(drawn, 0.7), midiToHz(59.0), 3.0), "drawing a flat line at B3 over a note sung at A3 plays B3");
+
+    renderer.reset();
+    for (int i = 0; i < 10; ++i) edits->drawn[(size_t)i] = kUndrawn;  // only the second half drawn
+    std::vector<float> half = renderSpan(renderer, *audio, *edits, 1.5);
+    check(near(detectHz(half, 0.3), 220.0, 3.0), "where nothing is drawn the note plays as edited");
+    check(near(detectHz(half, 1.1), midiToHz(59.0), 3.0), "and the drawn part plays the drawing");
+
+    renderer.reset();
+    edits->notes[0].pitch = 55.0;  // moving the note moves its drawing
+    std::vector<float> moved = renderSpan(renderer, *audio, *edits, 1.5);
+    check(near(detectHz(moved, 1.1), 220.0, 3.0), "the drawing moves with the note");
+
+    check(edits->drawnAt(edits->notes[0], 0.0) == kUndrawn && edits->drawnAt(edits->notes[0], 1.0) == 2.0f,
+          "drawnAt reads the right ends of the curve");
+}
+
 void testQuantize() {
     const double sixteenth = quantizeGridSeconds(120.0, 16);
     check(near(sixteenth, 0.125, 1e-12), "a sixteenth at 120 BPM is 125 ms");
@@ -700,6 +728,7 @@ int main() {
     testRendererTimeStretch();
     testRendererPassThrough();
     testRendererVibratoAndTransition();
+    testRendererDrawnCurve();
     testQuantize();
     testResample();
     testScale();

@@ -3,6 +3,12 @@ import Foundation
 
 /// Maps between piano-roll points and (seconds, MIDI pitch), and finds what
 /// is under the pointer. Pure, so it's easy to reason about and test.
+/// What dragging in the piano roll does: select, move and stretch notes, or
+/// draw their pitch.
+enum PianoRollTool: Hashable {
+    case pointer, pencil
+}
+
 struct PianoRollLayout {
     static let lowestPitch = 24   // C1
     static let highestPitch = 96  // C7

@@ -162,12 +162,25 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         needsPublish = false
         var allRegions = regions
         if let liveRegion { allRegions.append(liveRegion) }
-        let noteData = notes.map(\.data)
+        // Drawn curves go in one shared array that the notes index into.
+        var drawn: [Float] = []
+        let noteData = notes.map { note -> TracerNoteData in
+            var data = note.data
+            if let curve = note.drawnCurve, !curve.isEmpty {
+                data.drawnOffset = Int32(drawn.count)
+                data.drawnCount = Int32(curve.count)
+                drawn += curve
+            }
+            return data
+        }
         let regionData = allRegions.map(\.data)
         noteData.withUnsafeBufferPointer { notePointer in
             regionData.withUnsafeBufferPointer { regionPointer in
-                audioUnit?.kernel.publishEdits(notePointer.baseAddress, Int32(notePointer.count),
-                                               regionPointer.baseAddress, Int32(regionPointer.count))
+                drawn.withUnsafeBufferPointer { drawnPointer in
+                    audioUnit?.kernel.publishEdits(notePointer.baseAddress, Int32(notePointer.count),
+                                                   regionPointer.baseAddress, Int32(regionPointer.count),
+                                                   drawnPointer.baseAddress, Int32(drawnPointer.count))
+                }
             }
         }
         saveLock.lock()
@@ -293,6 +306,37 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         notes.removeAll { selection.contains($0.id) }
         notes.append(merged)
         selection = [merged.id]
+    }
+
+    // MARK: - Drawing pitch
+
+    /// How many drawn values span `note`: one per analysis hop of its sung audio.
+    func drawingResolution(for note: TracedNote) -> Int {
+        guard let audioUnit else { return 64 }
+        let hopSeconds = Double(audioUnit.kernel.hopSize()) / audioUnit.kernel.sampleRate()
+        return max(8, Int(((note.sourceEnd - note.sourceStart) / hopSeconds).rounded()))
+    }
+
+    /// Draws one step of a pencil stroke at `time` and `pitch` on whichever
+    /// note plays there. Call `checkpoint()` when the stroke starts.
+    func drawPitch(at time: Double, pitch: Double, from previous: (time: Double, pitch: Double)?) {
+        guard let index = notes.firstIndex(where: { time >= $0.start && time <= $0.end }) else { return }
+        let resolution = drawingResolution(for: notes[index])
+        notes[index].draw(at: time, pitch: pitch, from: previous, resolution: resolution)
+    }
+
+    var selectionHasDrawing: Bool { selectedNotes.contains { $0.drawnCurve != nil } }
+
+    /// Puts the selected notes back on their traced pitch curves.
+    func resetDrawnPitch() {
+        guard selectionHasDrawing else { return }
+        checkpoint()
+        notes = notes.map { note in
+            guard selection.contains(note.id) else { return note }
+            var reset = note
+            reset.drawnCurve = nil
+            return reset
+        }
     }
 
     // MARK: - Quantize

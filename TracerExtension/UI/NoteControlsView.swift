@@ -30,6 +30,10 @@ struct NoteControlsView: View {
                 knob("Transition", spec: Self.transition, value: first.transitionSeconds) { $0.transitionSeconds = $1 }
                 knob("Gain", spec: Self.gain, value: first.gainDb) { $0.gainDb = $1 }
                 knob("Formant", spec: Self.formant, value: first.formantSemitones) { $0.formantSemitones = $1 }
+                if editor.selectionHasDrawing {
+                    Button("Reset Drawn Pitch") { editor.resetDrawnPitch() }
+                        .help("Put the selected notes back on their traced pitch")
+                }
             }
         } else {
             Text("Select notes to adjust them. Drag to move, drag an edge to stretch, double-click to split.")

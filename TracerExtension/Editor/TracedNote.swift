@@ -26,6 +26,13 @@ struct TracedNote: Identifiable, Codable, Equatable {
     var gainDb: Double = 0
     var formantSemitones: Double = 0
     var velocity: Double = 100
+    /// A pitch curve drawn by hand, spread evenly over the note, in
+    /// semitones from `pitch` (so it moves with the note); `undrawn` where
+    /// nothing was drawn. Nil when the note has no drawing.
+    var drawnCurve: [Float]?
+
+    /// Mirrors kUndrawn in EditModel.hpp.
+    static let undrawn: Float = -1000
 
     /// Matches TracerNoteData's default, the glide notes had before the knob.
     static let defaultTransition = 0.045
@@ -56,6 +63,7 @@ struct TracedNote: Identifiable, Codable, Equatable {
         gainDb = try container.decodeIfPresent(Double.self, forKey: .gainDb) ?? 0
         formantSemitones = try container.decodeIfPresent(Double.self, forKey: .formantSemitones) ?? 0
         velocity = try container.decodeIfPresent(Double.self, forKey: .velocity) ?? 100
+        drawnCurve = try container.decodeIfPresent([Float].self, forKey: .drawnCurve)
     }
 
     /// A traced note that hasn't been edited.
@@ -126,6 +134,48 @@ struct TracedNote: Identifiable, Codable, Equatable {
         }
     }
 
+    /// The drawn pitch (semitones from `pitch`) at `fraction` of the way
+    /// through the note, or nil. Mirrors EditSnapshot::drawnAt.
+    func drawnOffset(atFraction fraction: Double) -> Double? {
+        guard let curve = drawnCurve, !curve.isEmpty else { return nil }
+        let position = min(1, max(0, fraction)) * Double(curve.count - 1)
+        let lower = Int(position.rounded(.down))
+        let upper = min(lower + 1, curve.count - 1)
+        let t = position - Double(lower)
+        let a = curve[lower], b = curve[upper]
+        if a != Self.undrawn && b != Self.undrawn {
+            return Double(a) + Double(b - a) * t
+        }
+        let nearest = t < 0.5 ? a : b
+        return nearest == Self.undrawn ? nil : Double(nearest)
+    }
+
+    /// Sets the drawing at playback time `time` to `drawnPitch`, filling in
+    /// from `previous` (an earlier time and pitch in the same stroke) so a
+    /// fast stroke leaves no gaps. `resolution` is how many values span the
+    /// note when the drawing starts.
+    mutating func draw(at time: Double, pitch drawnPitch: Double, from previous: (time: Double, pitch: Double)?,
+                       resolution: Int) {
+        guard length > 0 else { return }
+        var curve = drawnCurve ?? [Float](repeating: Self.undrawn, count: max(8, resolution))
+        let last = curve.count - 1
+        func index(_ time: Double) -> Int { min(last, max(0, Int(((time - start) / length * Double(last)).rounded()))) }
+        let to = index(time)
+        guard let previous, previous.time >= start, previous.time <= end else {
+            curve[to] = Float(drawnPitch - pitch)
+            drawnCurve = curve
+            return
+        }
+        let from = index(previous.time)
+        let steps = max(1, abs(to - from))
+        for step in 0...steps {
+            let t = Double(step) / Double(steps)
+            let i = from + (to - from) * step / steps
+            curve[i] = Float(previous.pitch + (drawnPitch - previous.pitch) * t - pitch)
+        }
+        drawnCurve = curve
+    }
+
     /// Playback time for a time in the sung audio.
     func playbackTime(atSource source: Double) -> Double {
         let sourceLength = sourceEnd - sourceStart
@@ -151,6 +201,12 @@ struct TracedNote: Identifiable, Codable, Equatable {
         second.id = UUID()
         second.start = time
         second.sourceStart = sourceSplit
+        if let curve = drawnCurve, curve.count > 1 {
+            // Each half keeps its part of the drawing.
+            let cut = Int(((time - start) / length * Double(curve.count - 1)).rounded())
+            first.drawnCurve = Array(curve[...cut])
+            second.drawnCurve = Array(curve[cut...])
+        }
         return (first, second)
     }
 
@@ -161,6 +217,8 @@ struct TracedNote: Identifiable, Codable, Equatable {
         note.sourceEnd = max(sourceEnd, later.sourceEnd)
         let total = max(length + later.length, .ulpOfOne)
         note.center = (center * length + later.center * later.length) / total
+        // The drawings were spread over the old lengths; start the merged note fresh.
+        note.drawnCurve = nil
         return note
     }
 

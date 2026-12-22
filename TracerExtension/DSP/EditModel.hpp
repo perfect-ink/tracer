@@ -36,7 +36,14 @@ struct TracerNoteData {
     float formantSemitones = 0.0f;
     // MIDI velocity (1...127) used when the note plays as MIDI.
     float velocity = 100.0f;
+    // A pitch curve drawn by hand: drawnCount values in EditSnapshot::drawn
+    // from drawnOffset, spread evenly over the note, in semitones from
+    // `pitch` (so it moves with the note); kUndrawn where nothing was drawn.
+    int32_t drawnOffset = 0;
+    int32_t drawnCount = 0;
 };
+
+constexpr float kUndrawn = -1000.0f;
 
 struct TracerRegionData {
     double start = 0.0;
@@ -46,13 +53,37 @@ struct TracerRegionData {
 struct EditSnapshot {
     static constexpr int kMaxNotes = 4096;
     static constexpr int kMaxRegions = 256;
+    // Room for drawn curves: about 23 minutes at one value per 256 samples.
+    static constexpr int kMaxDrawn = 1 << 18;
 
     // Sorted by destination start, non-overlapping (the publisher sorts them).
     std::array<TracerNoteData, kMaxNotes> notes;
     int noteCount = 0;
     std::array<TracerRegionData, kMaxRegions> regions;
     int regionCount = 0;
+    std::array<float, kMaxDrawn> drawn;
     uint64_t version = 0;
+
+    /*
+     The drawn pitch (semitones from the note's pitch) at `fraction` (0...1)
+     of the way through `note`, or kUndrawn. Between two drawn values it
+     interpolates; next to an undrawn one it takes the nearer value.
+     */
+    float drawnAt(const TracerNoteData& note, double fraction) const {
+        if (note.drawnCount <= 0) {
+            return kUndrawn;
+        }
+        const double position = std::clamp(fraction, 0.0, 1.0) * (double)(note.drawnCount - 1);
+        const auto lower = (int32_t)std::floor(position);
+        const int32_t upper = std::min(lower + 1, note.drawnCount - 1);
+        const float a = drawn[(size_t)(note.drawnOffset + lower)];
+        const float b = drawn[(size_t)(note.drawnOffset + upper)];
+        const double t = position - (double)lower;
+        if (a != kUndrawn && b != kUndrawn) {
+            return (float)(a + (b - a) * t);
+        }
+        return t < 0.5 ? a : b;
+    }
 
     bool regionContains(double seconds) const {
         for (int i = 0; i < regionCount; ++i) {

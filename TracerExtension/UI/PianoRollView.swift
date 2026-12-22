@@ -15,12 +15,15 @@ import VoltaNative
 struct PianoRollView: View {
     @ObservedObject var editor: TracerEditor
     @Binding var pointsPerSecond: CGFloat
+    let tool: PianoRollTool
 
     @Environment(\.voltaAccent) private var accent
     @Environment(\.voltaPalette) private var palette
 
     @State private var drag: DragState?
     @State private var marquee: CGRect?
+    /// The last point of a pencil stroke, in seconds and pitch.
+    @State private var stroke: (time: Double, pitch: Double)?
     @State private var hoverHandle: PianoRollLayout.Handle?
     @FocusState private var focused: Bool
     @AppStorage(QuantizeSettings.divisionKey) private var quantizeDivision = QuantizeSettings.defaultDivision
@@ -76,7 +79,12 @@ struct PianoRollView: View {
             .onContinuousHover(coordinateSpace: .local) { phase in
                 switch phase {
                 case .active(let location):
-                    updateCursor(layout.hit(location, in: editor.notes)?.handle)
+                    if tool == .pencil {
+                        updateCursor(nil)
+                        NSCursor.crosshair.set()
+                    } else {
+                        updateCursor(layout.hit(location, in: editor.notes)?.handle)
+                    }
                 case .ended:
                     updateCursor(nil)
                 }
@@ -112,6 +120,10 @@ struct PianoRollView: View {
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 3, coordinateSpace: .local)
             .onChanged { value in
+                if tool == .pencil {
+                    continueStroke(at: value.location)
+                    return
+                }
                 if drag == nil && marquee == nil {
                     beginDrag(at: value.startLocation)
                 }
@@ -125,7 +137,19 @@ struct PianoRollView: View {
             .onEnded { _ in
                 drag = nil
                 marquee = nil
+                stroke = nil
             }
+    }
+
+    /// The pencil: draws the pitch under the pointer onto the note there.
+    private func continueStroke(at location: CGPoint) {
+        focused = true
+        let point = (time: layout.seconds(atX: location.x), pitch: layout.pitch(atY: location.y))
+        if stroke == nil {
+            editor.checkpoint()
+        }
+        editor.drawPitch(at: point.time, pitch: point.pitch, from: stroke)
+        stroke = point
     }
 
     private func beginDrag(at location: CGPoint) {
@@ -291,9 +315,12 @@ struct PianoRollView: View {
                 drawing = false
                 continue
             }
+            let sourceLength = note.sourceEnd - note.sourceStart
+            let fraction = sourceLength > 0 ? (source - note.sourceStart) / sourceLength : 0
+            let played = note.drawnOffset(atFraction: fraction).map { note.pitch + $0 }
+                ?? note.playedPitch(forSung: Double(value), slow: shapesPitch ? slow[index] : Double(value))
             let point = CGPoint(x: layout.x(note.playbackTime(atSource: source)),
-                                y: layout.y(note.playedPitch(forSung: Double(value), slow: shapesPitch ? slow[index] : Double(value)))
-                                    + PianoRollLayout.rowHeight / 2)
+                                y: layout.y(played) + PianoRollLayout.rowHeight / 2)
             if drawing { path.addLine(to: point) } else { path.move(to: point) }
             drawing = true
         }

@@ -13,6 +13,7 @@ struct TracerMainView: View {
     @State private var exportingMIDI = false
     @State private var confirmingClear = false
     @State private var quantizing = false
+    @State private var tool: PianoRollTool = .pointer
     @State private var choosingAudio = false
     @State private var pendingImport: PendingImport?
     @State private var importing = false
@@ -24,7 +25,7 @@ struct TracerMainView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             VoltaDivider()
-            PianoRollView(editor: editor, pointsPerSecond: $pointsPerSecond)
+            PianoRollView(editor: editor, pointsPerSecond: $pointsPerSecond, tool: tool)
             VoltaDivider()
             bottomBar
                 .padding(.horizontal, 16)
@@ -75,6 +76,11 @@ struct TracerMainView: View {
                     .disabled(!editor.canRedo)
             }
             VoltaDivider().frame(height: 18)
+            VoltaSegmentedControl("Tool", options: [
+                VoltaOption("Select", value: PianoRollTool.pointer, symbol: "cursorarrow"),
+                VoltaOption("Draw", value: PianoRollTool.pencil, symbol: "pencil"),
+            ], selection: $tool)
+            .help("Select moves and stretches notes; Draw draws their pitch")
             Group {
                 iconButton("scissors", help: "Split the selected notes at the playhead") { editor.splitSelected() }
                     .disabled(editor.selection.isEmpty)

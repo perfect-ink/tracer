@@ -309,13 +309,27 @@ public:
     // MARK: - Editor (main thread)
 
     // Publishes the edited notes and recorded regions to the render thread.
+    // `drawn` holds every note's drawn curve, which the notes index into.
     void publishEdits(const TracerNoteData* notes, int32_t noteCount,
-                      const TracerRegionData* regions, int32_t regionCount) {
+                      const TracerRegionData* regions, int32_t regionCount,
+                      const float* drawn, int32_t drawnCount) {
         EditSnapshot& snapshot = mEditor->edits.back();
         noteCount = std::clamp<int32_t>(noteCount, 0, EditSnapshot::kMaxNotes);
         regionCount = std::clamp<int32_t>(regionCount, 0, EditSnapshot::kMaxRegions);
+        drawnCount = std::clamp<int32_t>(drawnCount, 0, EditSnapshot::kMaxDrawn);
         std::copy(notes, notes + noteCount, snapshot.notes.begin());
         std::copy(regions, regions + regionCount, snapshot.regions.begin());
+        if (drawn != nullptr) {
+            std::copy(drawn, drawn + drawnCount, snapshot.drawn.begin());
+        }
+        // Curves that didn't fit are dropped rather than read past the end.
+        for (int32_t i = 0; i < noteCount; ++i) {
+            TracerNoteData& note = snapshot.notes[(size_t)i];
+            if (note.drawnOffset < 0 || note.drawnCount < 0 || note.drawnOffset + note.drawnCount > drawnCount) {
+                note.drawnOffset = 0;
+                note.drawnCount = 0;
+            }
+        }
         auto first = snapshot.notes.begin();
         std::sort(first, first + noteCount, [](const TracerNoteData& a, const TracerNoteData& b) {
             return a.start < b.start;

@@ -53,7 +53,16 @@ PsolaRenderer::Target PsolaRenderer::targetAt(const TimelineAudio& audio, const 
     const TracerNoteData& note = edits.notes[(size_t)index];
     double roundedCenter = std::round(note.center);
     double shift = (note.pitch - roundedCenter) + note.centerAmount * (roundedCenter - note.center);
-    if (sungPitch > 0.0f) {
+    const double sourceLength = note.sourceEnd - note.sourceStart;
+    const double fraction = sourceLength > 0.0 ? (sourceSample / mSampleRate - note.sourceStart) / sourceLength : 0.0;
+    const float drawn = edits.drawnAt(note, fraction);
+    if (sungPitch > 0.0f && drawn != kUndrawn) {
+        // A drawn curve is the pitch itself: ease towards it from the slow
+        // part and cancel the sung vibrato outright.
+        const double slow = slowPitch(audio, note, sourceSample, sungPitch);
+        shift = note.pitch + (double)drawn - slow;
+        target.vibratoShift = slow - (double)sungPitch;
+    } else if (sungPitch > 0.0f) {
         const bool shapesPitch = note.driftAmount > 0.0f || note.vibratoAmount != 1.0f;
         const double slow = shapesPitch ? slowPitch(audio, note, sourceSample, sungPitch) : (double)sungPitch;
         shift += note.driftAmount * (note.center - slow);
