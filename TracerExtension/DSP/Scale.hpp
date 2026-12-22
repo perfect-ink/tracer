@@ -29,6 +29,8 @@ enum ScaleType : int {
     MinorPentatonic,
     Blues,
     Custom,
+    // Live mode works the key out from what's sung (LiveCorrector).
+    Auto,
     kScaleTypeCount
 };
 

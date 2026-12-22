@@ -557,6 +557,28 @@ void testLiveFormantCharacter() {
     check(centroids[2] > centroids[1] + 20.0, "a shorter throat (formant up) brightens it");
 }
 
+void testLiveAutoKey() {
+    LiveCorrector corrector;
+    corrector.prepare(kRate, 512, false);
+    LiveCorrector::Settings settings;
+    settings.retuneMs = 0.0;
+    settings.autoKey = true;
+    corrector.setSettings(settings);
+
+    std::vector<float> out = correctTone(corrector, 61.3, 0.5);
+    check(corrector.autoKey() == -1, "with too little singing there's no key yet");
+    check(std::fabs(cents(detectHz(out, 0.3), 61.0)) < 8.0, "so it snaps to the nearest semitone");
+
+    // A tune in G major, leaning on G, B and D.
+    const double tune[] = {67, 71, 74, 72, 71, 69, 67, 66, 67, 74, 71, 67, 64, 66, 67, 62};
+    for (double note : tune) {
+        correctTone(corrector, note, 0.5);
+    }
+    check(corrector.autoKey() == 7, "after a few seconds of a tune in G major it settles on G major");
+    out = correctTone(corrector, 65.3, 1.0);  // F, outside G major
+    check(std::fabs(cents(detectHz(out, 0.6), 66.0)) < 8.0, "and an F then snaps to F# in that key");
+}
+
 void testLiveLatency() {
     for (bool lowLatency : {false, true}) {
         LiveCorrector corrector;
@@ -772,6 +794,7 @@ int main() {
     testKeyDetection();
     testLiveCorrection();
     testLiveLatency();
+    testLiveAutoKey();
     testLiveFormantCharacter();
     testMidiTarget();
     std::printf("\n%s (%d failed)\n", failures == 0 ? "All tests passed" : "Tests failed", failures);

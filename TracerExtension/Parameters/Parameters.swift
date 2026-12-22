@@ -7,8 +7,11 @@ import AudioToolbox
 enum LiveScaleNames {
     static let notes = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
     static let scales = ["Chromatic", "Major", "Minor", "Harmonic Minor", "Dorian", "Phrygian", "Lydian",
-                         "Mixolydian", "Locrian", "Major Pentatonic", "Minor Pentatonic", "Blues", "Custom"]
-    static let customIndex = scales.count - 1
+                         "Mixolydian", "Locrian", "Major Pentatonic", "Minor Pentatonic", "Blues", "Custom", "Auto"]
+    /// Indices into `scales`, matching scale::ScaleType.
+    static let customIndex = 12
+    /// Live mode works the key out from the singing.
+    static let autoIndex = 13
     static let majorIndex = 1
     static let minorIndex = 2
     /// What Live mode does when no key is held on the MIDI input.
@@ -70,7 +73,7 @@ let TracerParameterSpecs = ParameterTreeSpec {
             name: "Scale",
             units: .indexed,
             valueRange: 0.0...AUValue(LiveScaleNames.scales.count - 1),
-            defaultValue: 0.0,
+            defaultValue: AUValue(LiveScaleNames.autoIndex),
             valueStrings: LiveScaleNames.scales
         )
         ParameterSpec(

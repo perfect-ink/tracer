@@ -24,6 +24,13 @@ struct LiveControlsView: View {
 
     private var scaleNotes: ObservableAUParameterGroup { live.scaleNotes }
     private var isCustom: Bool { Int(scale.value.rounded()) == LiveScaleNames.customIndex }
+    private var isAuto: Bool { Int(scale.value.rounded()) == LiveScaleNames.autoIndex }
+
+    /// What Auto has settled on, such as "G major", or that it's still listening.
+    private var autoKeyText: String {
+        guard let key = editor.liveAutoKey else { return "Listening for the key" }
+        return "\(LiveScaleNames.notes[key.tonic]) \(key.minor ? "minor" : "major")"
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 20) {
@@ -32,9 +39,17 @@ struct LiveControlsView: View {
                     VoltaSelect("Key", options: LiveScaleNames.notes.enumerated().map { VoltaOption($1, value: $0) },
                                 selection: indexBinding(key))
                         .frame(width: 72)
+                        .disabled(isAuto)
+                        .help(isAuto ? "Auto works the key out from the singing" : "")
                     VoltaSelect("Scale", options: LiveScaleNames.scales.enumerated().map { VoltaOption($1, value: $0) },
                                 selection: indexBinding(scale))
                         .frame(width: 160)
+                    if isAuto {
+                        Text(autoKeyText)
+                            .font(.caption)
+                            .foregroundStyle(palette.secondary)
+                            .textSelection(.enabled)
+                    }
                     Button("Detect") { detectKey() }
                         .disabled(editor.notes.isEmpty)
                         .help("Set the key and scale from the traced notes")
@@ -72,7 +87,17 @@ struct LiveControlsView: View {
     /// The 12 notes, lit where the key and scale allow them. Clicking a note
     /// turns the current scale into a Custom one with that note switched.
     private var noteRow: some View {
-        let mask = isCustom ? nil : editor.scalePitchClasses(key: Int(key.value.rounded()), scale: Int(scale.value.rounded()))
+        let mask: UInt16?
+        if isCustom {
+            mask = nil
+        } else if isAuto {
+            // Light the settled key's notes, or all of them while listening.
+            mask = editor.liveAutoKey.map {
+                editor.scalePitchClasses(key: $0.tonic, scale: $0.minor ? LiveScaleNames.minorIndex : LiveScaleNames.majorIndex)
+            } ?? 0x0FFF
+        } else {
+            mask = editor.scalePitchClasses(key: Int(key.value.rounded()), scale: Int(scale.value.rounded()))
+        }
         return HStack(spacing: 2) {
             ForEach(0..<12, id: \.self) { pitchClass in
                 ScaleNoteButton(param: scaleNotes.children[LiveScaleNames.noteIdentifier(pitchClass)] as! ObservableAUParameter,

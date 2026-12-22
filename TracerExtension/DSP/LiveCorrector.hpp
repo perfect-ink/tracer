@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -18,6 +19,13 @@
  movement. A streaming TD-PSOLA pass (the same grains as PsolaRenderer, via
  PsolaGrain.hpp) applies the shift, and the Formant setting moves the
  formants or, at 0, keeps them where they were sung.
+
+ With autoKey it works out the key itself: it keeps a running, slowly
+ forgetting tally of how long each pitch class is sung, checks it against
+ the major and minor key profiles (KeyDetector.hpp) twice a second, and
+ snaps to that key's scale once the same key has come up twice in a row
+ after a few seconds of singing. Until then it snaps to the nearest
+ semitone.
 
  Streaming PSOLA has to see a little of the future (half an analysis window
  to know the pitch, and a grain's worth of samples past each mark), so the
@@ -41,7 +49,15 @@ public:
         // With no MIDI note held, leave the pitch as sung instead of
         // snapping it to the scale.
         bool passThrough = false;
+        // Work the key and scale out from the singing; scaleMask is ignored.
+        bool autoKey = false;
     };
+
+    // How much singing the key guess needs before it's used, how long the
+    // tally remembers, and how often the guess is checked.
+    static constexpr double kAutoKeyMinimumSeconds = 3.0;
+    static constexpr double kAutoKeyMemorySeconds = 30.0;
+    static constexpr double kAutoKeyCheckSeconds = 0.5;
 
     static constexpr double kHumanizeMaxMs = 400.0;
     static constexpr double kGlideSeconds = 0.015;
@@ -65,6 +81,10 @@ public:
     // The last analysed hop, for the UI meters: fractional MIDI pitch (0 when
     // unvoiced) and the note it is being pulled to.
     double detectedPitch() const { return mDetectedPitch; }
+
+    // The key autoKey settled on: the tonic (0 = C), plus 12 when minor;
+    // -1 before it has settled. Safe to read from another thread.
+    int autoKey() const { return mAutoKey.load(std::memory_order_relaxed); }
     double targetNote() const { return mTargetNote; }
 
     // An audio source over the input history, addressed by absolute sample.
@@ -95,6 +115,8 @@ private:
     };
 
     void analyze();
+    uint16_t currentScaleMask();
+    void updateAutoKey(double pitch, double hopSeconds);
     const Hop* hopNear(int64_t position, double& shift) const;
 
     double mSampleRate = 48000.0;
@@ -118,6 +140,23 @@ private:
     double mShift = 0.0;
     int mHeldNote = -1;
     double mHeldSeconds = 0.0;
+    std::array<double, 12> mKeyWeights{};
+    double mSinceKeyCheck = 0.0;
+    int mKeyCandidate = -1;
+    // An atomic that copies, so LiveCorrector (and the kernel, which Swift
+    // imports by value) stays copyable.
+    struct SharedInt {
+        std::atomic<int> value;
+        explicit SharedInt(int initial) : value(initial) {}
+        SharedInt(const SharedInt& other) : value(other.value.load(std::memory_order_relaxed)) {}
+        SharedInt& operator=(const SharedInt& other) {
+            value.store(other.value.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            return *this;
+        }
+        int load(std::memory_order order) const { return value.load(order); }
+        void store(int v, std::memory_order order) { value.store(v, order); }
+    };
+    SharedInt mAutoKey{-1};
     double mDetectedPitch = 0.0;
     double mTargetNote = 0.0;
 

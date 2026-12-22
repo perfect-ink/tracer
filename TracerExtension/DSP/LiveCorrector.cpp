@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "HopAnalysis.hpp"
+#include "KeyDetector.hpp"
 #include "MidiMath.hpp"
 #include "PsolaGrain.hpp"
 #include "Scale.hpp"
@@ -45,6 +46,10 @@ void LiveCorrector::reset() {
     mHeldSeconds = 0.0;
     mDetectedPitch = 0.0;
     mTargetNote = 0.0;
+    mKeyWeights.fill(0.0);
+    mSinceKeyCheck = 0.0;
+    mKeyCandidate = -1;
+    mAutoKey.store(-1, std::memory_order_relaxed);
     mStarted = false;
 }
 
@@ -66,7 +71,10 @@ void LiveCorrector::analyze() {
         if (mSettings.midiNote >= 0) {
             target = (double)mSettings.midiNote;
         } else if (!mSettings.passThrough) {
-            target = scale::nearestNote(pitch, mSettings.scaleMask);
+            if (mSettings.autoKey) {
+                updateAutoKey(pitch, hopSeconds);
+            }
+            target = scale::nearestNote(pitch, currentScaleMask());
         }
         const int targetNote = (int)std::lround(target);
         mHeldSeconds = targetNote == mHeldNote ? mHeldSeconds + hopSeconds : 0.0;
@@ -91,6 +99,39 @@ void LiveCorrector::analyze() {
     }
     hop.shift = mShift;
     mHops[(size_t)(hop.index % kHopHistory)] = hop;
+}
+
+uint16_t LiveCorrector::currentScaleMask() {
+    if (!mSettings.autoKey) {
+        return mSettings.scaleMask;
+    }
+    const int key = mAutoKey.load(std::memory_order_relaxed);
+    return key < 0 ? scale::kAllNotes : scale::pitchClassMask(key % 12, key >= 12 ? scale::Minor : scale::Major, 0);
+}
+
+void LiveCorrector::updateAutoKey(double pitch, double hopSeconds) {
+    const double keep = std::exp(-hopSeconds / kAutoKeyMemorySeconds);
+    double total = 0.0;
+    for (double& weight : mKeyWeights) {
+        weight *= keep;
+        total += weight;
+    }
+    const int pitchClass = (int)(((std::lround(pitch) % 12) + 12) % 12);
+    mKeyWeights[(size_t)pitchClass] += hopSeconds;
+    total += hopSeconds;
+
+    mSinceKeyCheck += hopSeconds;
+    if (mSinceKeyCheck < kAutoKeyCheckSeconds || total < kAutoKeyMinimumSeconds) {
+        return;
+    }
+    mSinceKeyCheck = 0.0;
+    const keydetect::Key key = keydetect::detect(mKeyWeights.data());
+    const int guess = key.tonic < 0 ? -1 : key.tonic + (key.minor ? 12 : 0);
+    // A new key has to come up twice running, so one odd note can't flip it.
+    if (guess >= 0 && guess == mKeyCandidate) {
+        mAutoKey.store(guess, std::memory_order_relaxed);
+    }
+    mKeyCandidate = guess;
 }
 
 /*

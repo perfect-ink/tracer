@@ -26,6 +26,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         didSet { needsPublish = true }
     }
     @Published var selection: Set<UUID> = []
+    /// The key Live mode's Auto scale has settled on, or nil before it has.
+    @Published private(set) var liveAutoKey: (tonic: Int, minor: Bool)?
     /// Earlier note lists to go back to, newest last, and ones undone.
     @Published private(set) var undoStack: [[TracedNote]] = []
     @Published private(set) var redoStack: [[TracedNote]] = []
@@ -89,6 +91,12 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         let recording = audioUnit.kernel.isRecording()
         if transport.isRecording != recording { transport.isRecording = recording }
         if audioUnit.kernel.takeDroppedAudioFlag() { transport.droppedAudio = true }
+
+        let autoKey = Int(audioUnit.kernel.liveAutoKey())
+        let liveKey = autoKey < 0 ? nil : (tonic: autoKey % 12, minor: autoKey >= 12)
+        if liveKey?.tonic != liveAutoKey?.tonic || liveKey?.minor != liveAutoKey?.minor {
+            liveAutoKey = liveKey
+        }
 
         if var live = liveRegion {
             live.end = audioUnit.kernel.recordHeadSeconds()

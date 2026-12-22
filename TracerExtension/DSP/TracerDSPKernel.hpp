@@ -256,6 +256,10 @@ public:
         return snapToGrid(seconds, quantizeGridSeconds(hostTempo(), division));
     }
 
+    // The key Live mode's Auto scale has settled on (tonic, plus 12 when
+    // minor), or -1. For the UI; safe from the main thread.
+    int32_t liveAutoKey() const { return (mLowLatency ? mLiveLowLatency : mLive).autoKey(); }
+
     // Samples of delay the current mode adds; the AU reports it to the host.
     int32_t latencySamples() const {
         if (mMode != ModeLive) {
@@ -562,6 +566,7 @@ private:
         settings.scaleMask = scale::pitchClassMask(mLiveKey, mLiveScale, mCustomScale);
         settings.gateDb = mGateThresholdDb;
         settings.sensitivity = mSensitivity;
+        settings.autoKey = mLiveScale == scale::Auto;
         settings.midiNote = mHeldNotes.current();
         settings.passThrough = mPassThrough;
         corrector->setSettings(settings);
