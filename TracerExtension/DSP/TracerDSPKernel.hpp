@@ -4,6 +4,7 @@
 #include <CoreMIDI/CoreMIDI.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <memory>
@@ -128,6 +129,9 @@ public:
         mLive.prepare(inSampleRate, (int)std::max<AUAudioFrameCount>(mMaxFramesToRender, 4096), false);
         mLiveLowLatency.prepare(inSampleRate, (int)std::max<AUAudioFrameCount>(mMaxFramesToRender, 4096), true);
         mLiveRunning = nullptr;
+        for (auto& buffer : mHarmonyBuffers) {
+            buffer.assign(std::max<AUAudioFrameCount>(mMaxFramesToRender, 4096), 0.0f);
+        }
         mSegmentOpen = false;
         mPlayingNote = -1;
 
@@ -178,6 +182,19 @@ public:
             case TracerParameterAddress::midiFallback:
                 mPassThrough = value >= 0.5f;
                 break;
+            case TracerParameterAddress::harmony1Steps:
+            case TracerParameterAddress::harmony2Steps:
+                mLiveSettings.harmonySteps[harmonyIndex(address)] =
+                    std::clamp((int)std::lround(value), 0, 2 * kHarmonyStepRange) - kHarmonyStepRange;
+                break;
+            case TracerParameterAddress::harmony1Level:
+            case TracerParameterAddress::harmony2Level:
+                mHarmonyLevelDb[harmonyIndex(address)] = value;
+                break;
+            case TracerParameterAddress::harmony1Pan:
+            case TracerParameterAddress::harmony2Pan:
+                mHarmonyPan[harmonyIndex(address)] = std::clamp(value, -100.0f, 100.0f);
+                break;
             default:
                 if (int pitchClass = scaleNoteIndex(address); pitchClass >= 0) {
                     const auto bit = (uint16_t)(1u << pitchClass);
@@ -217,12 +234,29 @@ public:
                 return mLowLatency ? 1.0f : 0.0f;
             case TracerParameterAddress::midiFallback:
                 return mPassThrough ? 1.0f : 0.0f;
+            case TracerParameterAddress::harmony1Steps:
+            case TracerParameterAddress::harmony2Steps:
+                return (AUValue)(mLiveSettings.harmonySteps[harmonyIndex(address)] + kHarmonyStepRange);
+            case TracerParameterAddress::harmony1Level:
+            case TracerParameterAddress::harmony2Level:
+                return mHarmonyLevelDb[harmonyIndex(address)];
+            case TracerParameterAddress::harmony1Pan:
+            case TracerParameterAddress::harmony2Pan:
+                return mHarmonyPan[harmonyIndex(address)];
             default:
                 if (int pitchClass = scaleNoteIndex(address); pitchClass >= 0) {
                     return (mCustomScale >> pitchClass) & 1u ? 1.0f : 0.0f;
                 }
                 return 0.f;
         }
+    }
+
+    // Harmony steps run 7 below to 7 above the sung note.
+    static constexpr int kHarmonyStepRange = 7;
+
+    // Which harmony voice (0 or 1) a harmony parameter belongs to.
+    static size_t harmonyIndex(AUParameterAddress address) {
+        return address >= (AUParameterAddress)TracerParameterAddress::harmony2Steps ? 1 : 0;
     }
 
     // The scale-note parameters are 12 consecutive addresses, C first.
@@ -408,7 +442,7 @@ public:
         if (mMode == ModeLive) {
             closeRecording();
             stopPlaybackNote(bufferStartTime);
-            processLive(input, output, frameCount);
+            processLive(input, outputBuffers, frameCount);
             return;
         }
         mLiveRunning = nullptr;
@@ -552,7 +586,10 @@ private:
 
     // MARK: Live correction
 
-    void processLive(const float* input, float* output, AUAudioFrameCount frameCount) {
+    // Live mode: the corrected lead on every output channel, plus the
+    // harmonies at their levels, panned when there are two channels.
+    void processLive(const float* input, std::span<float*> outputs, AUAudioFrameCount frameCount) {
+        float* output = outputs[0];
         LiveCorrector* corrector = mLowLatency ? &mLiveLowLatency : &mLive;
         if (corrector != mLiveRunning) {
             corrector->reset();
@@ -566,7 +603,32 @@ private:
         settings.passThrough = mPassThrough;
         corrector->setSettings(settings);
 
-        corrector->process(input, output, (int)frameCount, mBypassed);
+        frameCount = std::min<AUAudioFrameCount>(frameCount, (AUAudioFrameCount)mHarmonyBuffers[0].size());
+        float* harmonies[LiveCorrector::kMaxHarmonies] = {mHarmonyBuffers[0].data(), mHarmonyBuffers[1].data()};
+        corrector->process(input, output, harmonies, (int)frameCount, mBypassed);
+        for (size_t channel = 1; channel < outputs.size(); ++channel) {
+            std::copy(output, output + frameCount, outputs[channel]);
+        }
+        for (int v = 0; v < LiveCorrector::kMaxHarmonies && !mBypassed; ++v) {
+            if (settings.harmonySteps[(size_t)v] == 0) {
+                continue;
+            }
+            const float gain = std::pow(10.0f, mHarmonyLevelDb[(size_t)v] / 20.0f);
+            const float* harmony = harmonies[v];
+            if (outputs.size() >= 2) {
+                // Equal-power pan.
+                const float angle = (mHarmonyPan[(size_t)v] / 100.0f + 1.0f) * (float)M_PI / 4.0f;
+                const float left = gain * std::cos(angle), right = gain * std::sin(angle);
+                for (AUAudioFrameCount i = 0; i < frameCount; ++i) {
+                    outputs[0][i] += left * harmony[i];
+                    outputs[1][i] += right * harmony[i];
+                }
+            } else {
+                for (AUAudioFrameCount i = 0; i < frameCount; ++i) {
+                    output[i] += gain * harmony[i];
+                }
+            }
+        }
 
         const double pitch = corrector->detectedPitch();
         const bool active = pitch > 0.0 && !mBypassed;
@@ -709,6 +771,9 @@ private:
     bool mLowLatency = false;
     bool mPassThrough = false;
     HeldNotes mHeldNotes;
+    std::array<std::vector<float>, LiveCorrector::kMaxHarmonies> mHarmonyBuffers;
+    std::array<float, LiveCorrector::kMaxHarmonies> mHarmonyLevelDb{-6.0f, -6.0f};
+    std::array<float, LiveCorrector::kMaxHarmonies> mHarmonyPan{-50.0f, 50.0f};
     std::shared_ptr<TracerEditorState> mEditor;
     NoteTracer mNoteTracer;
     PsolaRenderer mRenderer;

@@ -30,7 +30,9 @@ void LiveCorrector::prepare(double sampleRate, int maxFrames, bool lowLatency) {
     }
     mHistory.data.assign(historySize, 0.0f);
     mHistory.mask = historySize - 1;
-    mAccumulator.assign((size_t)maxFrames + (size_t)(2.0 * mMaxPeriod) + 16, 0.0f);
+    for (Voice& voice : mVoices) {
+        voice.accumulator.assign((size_t)maxFrames + (size_t)(2.0 * mMaxPeriod) + 16, 0.0f);
+    }
     reset();
 }
 
@@ -45,7 +47,9 @@ void LiveCorrector::reset() {
     mHeldSeconds = 0.0;
     mDetectedPitch = 0.0;
     mTargetNote = 0.0;
-    mStarted = false;
+    for (Voice& voice : mVoices) {
+        voice.started = false;
+    }
 }
 
 void LiveCorrector::analyze() {
@@ -80,6 +84,11 @@ void LiveCorrector::analyze() {
         mShift += alpha * ((target - pitch) - mShift);
 
         hop.pitch = (float)pitch;
+        for (int v = 0; v < kMaxHarmonies; ++v) {
+            const int steps = mSettings.harmonySteps[(size_t)v];
+            hop.harmony[(size_t)v] = steps == 0 ? 0.0f
+                : (float)(scale::noteAtStep(targetNote, steps, mSettings.scaleMask) - targetNote);
+        }
         mDetectedPitch = pitch;
         mTargetNote = target;
     } else {
@@ -122,6 +131,11 @@ const LiveCorrector::Hop* LiveCorrector::hopNear(int64_t position, double& shift
 }
 
 void LiveCorrector::process(const float* input, float* output, int frameCount, bool bypass) {
+    process(input, output, nullptr, frameCount, bypass);
+}
+
+void LiveCorrector::process(const float* input, float* output, float* const* harmonyOutputs, int frameCount,
+                            bool bypass) {
     frameCount = std::min(frameCount, mMaxFrames);
     if (frameCount <= 0) {
         return;
@@ -145,23 +159,53 @@ void LiveCorrector::process(const float* input, float* output, int frameCount, b
         for (int i = 0; i < frameCount; ++i) {
             output[i] = mHistory.sampleAt(blockStart + i);
         }
-        mStarted = false;
+        for (int v = 0; v <= kMaxHarmonies; ++v) {
+            mVoices[(size_t)v].started = false;
+        }
+        for (int v = 0; harmonyOutputs != nullptr && v < kMaxHarmonies; ++v) {
+            if (harmonyOutputs[v] != nullptr) {
+                std::fill(harmonyOutputs[v], harmonyOutputs[v] + frameCount, 0.0f);
+            }
+        }
         return;
     }
 
-    if (!mStarted) {
-        std::fill(mAccumulator.begin(), mAccumulator.end(), 0.0f);
-        mNextMark = (double)blockStart;
-        mPolarity = 0;
-        mFormant = std::clamp(std::pow(2.0, mSettings.formantSemitones / 12.0), 0.5, 2.0);
-        mStarted = true;
+    synthesize(mVoices[0], -1, blockStart, frameCount, output);
+    for (int v = 0; harmonyOutputs != nullptr && v < kMaxHarmonies; ++v) {
+        float* harmonyOutput = harmonyOutputs[v];
+        if (harmonyOutput == nullptr) {
+            continue;
+        }
+        Voice& voice = mVoices[(size_t)v + 1];
+        if (mSettings.harmonySteps[(size_t)v] == 0) {
+            voice.started = false;
+            std::fill(harmonyOutput, harmonyOutput + frameCount, 0.0f);
+        } else {
+            synthesize(voice, v, blockStart, frameCount, harmonyOutput);
+        }
+    }
+}
+
+/*
+ One PSOLA pass: marks one target period apart, each taking a grain from
+ the history at the matching time. `harmony` is -1 for the lead, else the
+ harmony voice whose interval is added to the correction.
+ */
+void LiveCorrector::synthesize(Voice& voice, int harmony, int64_t blockStart, int frameCount, float* output) {
+    const int64_t blockEnd = blockStart + frameCount;
+    const double formantTarget = std::clamp(std::pow(2.0, mSettings.formantSemitones / 12.0), 0.5, 2.0);
+    if (!voice.started) {
+        std::fill(voice.accumulator.begin(), voice.accumulator.end(), 0.0f);
+        voice.nextMark = (double)blockStart;
+        voice.polarity = 0;
+        voice.formant = formantTarget;
+        voice.started = true;
     }
 
-    const auto accumulatorSize = (int64_t)mAccumulator.size();
-    const double formantTarget = std::clamp(std::pow(2.0, mSettings.formantSemitones / 12.0), 0.5, 2.0);
+    const auto accumulatorSize = (int64_t)voice.accumulator.size();
 
     for (;;) {
-        const double mark = mNextMark;
+        const double mark = voice.nextMark;
         const auto position = (int64_t)std::llround(mark);
         double shift = 0.0;
         const Hop* hop = hopNear(position, shift);
@@ -175,27 +219,36 @@ void LiveCorrector::process(const float* input, float* output, int frameCount, b
             break;
         }
 
-        mFormant += (1.0 - std::exp(-analysisPeriod / (kGlideSeconds * mSampleRate))) * (formantTarget - mFormant);
+        voice.formant += (1.0 - std::exp(-analysisPeriod / (kGlideSeconds * mSampleRate))) * (formantTarget - voice.formant);
 
         double synthesisPeriod = analysisPeriod;
         int64_t center = position;
+        // A harmony is silent where the voice is unvoiced: there's no note to
+        // harmonise, and doubling breaths and consonants sounds wrong.
+        float gain = 1.0f;
         if (voiced) {
+            if (harmony >= 0) {
+                shift += (double)hop->harmony[(size_t)harmony];
+            }
             synthesisPeriod = std::clamp(analysisPeriod / std::pow(2.0, shift / 12.0),
                                          analysisPeriod * 0.25, analysisPeriod * 4.0);
-            center = psola::findPeak(mHistory, position - half / 2, position + half / 2, mPolarity);
+            center = psola::findPeak(mHistory, position - half / 2, position + half / 2, voice.polarity);
         } else {
-            mPolarity = 0;
+            voice.polarity = 0;
+            gain = harmony >= 0 ? 0.0f : 1.0f;
         }
 
         // Overlapping Hann grains sum to analysis/synthesis period, so scale
         // by the inverse to keep the level steady.
-        const auto gain = (float)(synthesisPeriod / analysisPeriod);
-        psola::addGrain(mHistory, center, half, mFormant, gain, mAccumulator.data(), position - half - blockStart,
-                        accumulatorSize);
-        mNextMark += synthesisPeriod;
+        gain *= (float)(synthesisPeriod / analysisPeriod);
+        if (gain > 0.0f) {
+            psola::addGrain(mHistory, center, half, voice.formant, gain, voice.accumulator.data(),
+                            position - half - blockStart, accumulatorSize);
+        }
+        voice.nextMark += synthesisPeriod;
     }
 
-    std::copy(mAccumulator.begin(), mAccumulator.begin() + frameCount, output);
-    std::copy(mAccumulator.begin() + frameCount, mAccumulator.end(), mAccumulator.begin());
-    std::fill(mAccumulator.end() - frameCount, mAccumulator.end(), 0.0f);
+    std::copy(voice.accumulator.begin(), voice.accumulator.begin() + frameCount, output);
+    std::copy(voice.accumulator.begin() + frameCount, voice.accumulator.end(), voice.accumulator.begin());
+    std::fill(voice.accumulator.end() - frameCount, voice.accumulator.end(), 0.0f);
 }

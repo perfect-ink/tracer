@@ -99,4 +99,24 @@ inline double nearestNote(double pitch, uint16_t mask) {
     return best;
 }
 
+/*
+ The note `steps` scale degrees above (or, negative, below) `note`, for
+ harmonies: from A3 in C major, 2 steps up is C4 (a third) and 7 is A4 (an
+ octave). A note outside the scale counts its first step from the nearest
+ scale notes beside it. An empty mask counts semitones.
+ */
+inline int noteAtStep(int note, int steps, uint16_t mask) {
+    if ((mask & kAllNotes) == 0) {
+        mask = kAllNotes;
+    }
+    const int direction = steps >= 0 ? 1 : -1;
+    for (int taken = 0; taken != steps;) {
+        note += direction;
+        if (allows(mask, note)) {
+            taken += direction;
+        }
+    }
+    return note;
+}
+
 }  // namespace scale
