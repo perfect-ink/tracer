@@ -589,16 +589,67 @@ void testLiveLatency() {
             corrector.process(input.data() + at, output.data() + at, 256, true);
         }
         const size_t expected = 100 + (size_t)corrector.latencySamples();
-        check(output[expected] == 1.0f, lowLatency ? "bypass delays by the low-latency amount (768 samples)"
+        check(output[expected] == 1.0f, lowLatency ? "bypass delays by the low-latency amount (240 samples)"
                                                    : "bypass delays the input by exactly the reported latency");
     }
     LiveCorrector fast;
     fast.prepare(kRate, 512, true);
+    check(fast.latencySamples() == 240, "low latency runs 5 ms behind");
     LiveCorrector::Settings instant;
     instant.retuneMs = 0.0;
     fast.setSettings(instant);
     std::vector<float> out = correctTone(fast, 69.3, 1.0);
     check(std::fabs(cents(detectHz(out, 0.6), 69.0)) < 5.0, "low-latency mode corrects A4 too");
+
+    for (double note : {40.0, 45.0, 52.0, 64.0, 81.0}) {  // E2 (82 Hz) to A5
+        fast.reset();
+        out = correctTone(fast, note + 0.3, 1.0);
+        char what[80];
+        std::snprintf(what, sizeof what, "low latency corrects %.0f Hz, at the level it was sung", midiToHz(note));
+        check(std::fabs(cents(detectHz(out, 0.6), note)) < 5.0 && near(rms(out, 0.5, 0.9), 0.324, 0.06), what);
+    }
+
+    LiveCorrector::Settings formant = instant;
+    for (double semitones : {-9.0, 9.0}) {
+        formant.formantSemitones = semitones;
+        fast.setSettings(formant);
+        fast.reset();
+        out = correctTone(fast, 57.3, 1.0);
+        check(std::fabs(cents(detectHz(out, 0.6), 57.0)) < 8.0, "and stays in tune with the formants moved");
+    }
+}
+
+// The low-latency output can't depend on how the host slices the audio, and a
+// note starting, jumping and stopping mustn't click.
+void testLiveStreaming() {
+    std::vector<float> input((size_t)(1.2 * kRate), 0.0f);
+    double phase = 0.0;
+    for (size_t i = 0; i < input.size(); ++i) {
+        const double t = (double)i / kRate;
+        phase += 2.0 * M_PI * midiToHz(t < 0.6 ? 45.3 : 64.3) / kRate;
+        const double level = std::clamp(std::min(t - 0.1, 1.1 - t) / 0.02, 0.0, 1.0);
+        input[i] = (float)(level * (0.4 * std::sin(phase) + 0.2 * std::sin(2.0 * phase)));
+    }
+    std::vector<float> outputs[2];
+    for (int k = 0; k < 2; ++k) {
+        LiveCorrector corrector;
+        corrector.prepare(kRate, 512, true);
+        LiveCorrector::Settings instant;
+        instant.retuneMs = 0.0;
+        corrector.setSettings(instant);
+        outputs[k].assign(input.size(), 0.0f);
+        const size_t block = k == 0 ? 37 : 512;
+        for (size_t at = 0; at < input.size(); at += block) {
+            corrector.process(input.data() + at, outputs[k].data() + at, (int)std::min(block, input.size() - at), false);
+        }
+    }
+    check(outputs[0] == outputs[1], "low latency sounds the same at any buffer size");
+    float step = 0.0f, sungStep = 0.0f;
+    for (size_t i = 1; i < input.size(); ++i) {
+        step = std::max(step, std::fabs(outputs[0][i] - outputs[0][i - 1]));
+        sungStep = std::max(sungStep, std::fabs(input[i] - input[i - 1]));
+    }
+    check(step < 1.5f * sungStep, "and a note starting, jumping two octaves or stopping doesn't click");
 }
 
 void testMidiTarget() {
@@ -794,6 +845,7 @@ int main() {
     testKeyDetection();
     testLiveCorrection();
     testLiveLatency();
+    testLiveStreaming();
     testLiveAutoKey();
     testLiveFormantCharacter();
     testMidiTarget();

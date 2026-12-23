@@ -23,11 +23,25 @@ PitchEstimate YinPitchDetector::analyze(const float* window) {
     // Difference function: d(tau) = sum_i (x[i] - x[i+tau])^2
     mDifference[0] = 0.0;
     for (int tau = 1; tau <= mMaxLag; ++tau) {
-        double sum = 0.0;
+        // Eight running sums let the compiler use SIMD: this loop is nearly all
+        // of the cost, and it has to fit inside one small audio buffer.
+        float sums[8] = {};
         const int count = mWindowSize - tau;
-        for (int i = 0; i < count; ++i) {
-            double delta = (double)window[i] - (double)window[i + tau];
+        const float* delayed = window + tau;
+        int i = 0;
+        for (; i + 8 <= count; i += 8) {
+            for (int lane = 0; lane < 8; ++lane) {
+                const float delta = window[i + lane] - delayed[i + lane];
+                sums[lane] += delta * delta;
+            }
+        }
+        double sum = 0.0;
+        for (; i < count; ++i) {
+            const double delta = (double)window[i] - (double)delayed[i];
             sum += delta * delta;
+        }
+        for (float lane : sums) {
+            sum += (double)lane;
         }
         mDifference[tau] = sum;
     }

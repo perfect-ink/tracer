@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "StreamingPsola.hpp"
 #include "YinPitchDetector.hpp"
 
 /*
@@ -30,8 +31,10 @@
  Streaming PSOLA has to see a little of the future (half an analysis window
  to know the pitch, and a grain's worth of samples past each mark), so the
  output runs latencySamples() behind the input. The low-latency setting
- halves the analysis window: it reacts sooner but can't track pitches below
- about 190 Hz at 48 kHz.
+ predicts that future instead (StreamingPsola.hpp), for singing through on
+ stage: it runs kFastDelaySeconds behind and follows pitches down to
+ kFastMinFrequencyHz, but the first 10 to 40 ms of a note, before its pitch
+ is known, come out as sung.
 
  prepare() allocates; process() is render-thread safe.
  */
@@ -62,6 +65,12 @@ public:
     static constexpr double kHumanizeMaxMs = 400.0;
     static constexpr double kGlideSeconds = 0.015;
     static constexpr int kHopHistory = 64;
+
+    // The low-latency setting: how far behind the input it runs, how often it
+    // looks at the pitch, and the lowest pitch it follows.
+    static constexpr double kFastDelaySeconds = 0.005;
+    static constexpr double kFastHopSeconds = 0.0027;
+    static constexpr double kFastMinFrequencyHz = 75.0;
 
     void prepare(double sampleRate, int maxFrames, bool lowLatency);
     void reset();
@@ -114,7 +123,10 @@ private:
         double shift = 0.0;  // semitones
     };
 
+    void pushInput(float sample, bool analyzing);
     void analyze();
+    void processFast(const float* input, float* output, int frameCount);
+    double formantRatio() const;
     uint16_t currentScaleMask();
     void updateAutoKey(double pitch, double hopSeconds);
     const Hop* hopNear(int64_t position, double& shift) const;
@@ -164,5 +176,7 @@ private:
     bool mStarted = false;
     double mNextMark = 0.0;
     int mPolarity = 0;
+    StreamingPsola mStreaming;
+    StreamingPsola::Voice mVoice;
     double mFormant = 1.0;
 };

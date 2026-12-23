@@ -13,14 +13,22 @@ void LiveCorrector::prepare(double sampleRate, int maxFrames, bool lowLatency) {
     mSampleRate = sampleRate;
     mMaxFrames = maxFrames;
     mLowLatency = lowLatency;
-    mWindow = lowLatency ? 512 : 1024;
-    mHop = mWindow / 4;
-    // Half a window to know the pitch at a mark, plus up to a two-period
-    // formant-shifted grain past it.
-    mLatency = mWindow + mWindow / 2;
+    mUnvoicedPeriod = std::round(sampleRate * 0.005);
+    if (lowLatency) {
+        // YIN needs two of the longest period in its window.
+        mWindow = 2 * (int)std::ceil(sampleRate / kFastMinFrequencyHz);
+        mHop = (int)std::lround(sampleRate * kFastHopSeconds);
+        mLatency = (int)std::lround(sampleRate * kFastDelaySeconds);
+        mStreaming.prepare(mLatency, mUnvoicedPeriod);
+    } else {
+        mWindow = 1024;
+        mHop = mWindow / 4;
+        // Half a window to know the pitch at a mark, plus up to a two-period
+        // formant-shifted grain past it.
+        mLatency = mWindow + mWindow / 2;
+    }
     mMaxPeriod = std::min((double)(mWindow / 2), std::ceil(sampleRate / 55.0));
     mMinPeriod = std::floor(sampleRate / 1500.0);
-    mUnvoicedPeriod = std::round(sampleRate * 0.005);
 
     mDetector.prepare(sampleRate, mWindow);
     mWindowBuffer.assign((size_t)mWindow, 0.0f);
@@ -41,6 +49,7 @@ void LiveCorrector::reset() {
     mHops.fill(Hop{});
     mHopCount = 0;
     mSinceHop = 0;
+    mVoice = {};
     mShift = 0.0;
     mHeldNote = -1;
     mHeldSeconds = 0.0;
@@ -162,21 +171,58 @@ const LiveCorrector::Hop* LiveCorrector::hopNear(int64_t position, double& shift
     return fraction < 0.5 || b.index != upper ? &a : &b;
 }
 
+double LiveCorrector::formantRatio() const {
+    return std::clamp(std::pow(2.0, mSettings.formantSemitones / 12.0), 0.5, 2.0);
+}
+
+void LiveCorrector::pushInput(float sample, bool analyzing) {
+    mHistory.data[(size_t)((uint64_t)mHistory.written & mHistory.mask)] = sample;
+    ++mHistory.written;
+    if (++mSinceHop >= mHop) {
+        mSinceHop = 0;
+        if (analyzing) {
+            analyze();
+        }
+    }
+}
+
+// Sample by sample, so the result doesn't depend on the host's buffer size.
+void LiveCorrector::processFast(const float* input, float* output, int frameCount) {
+    if (!mStarted) {
+        mStreaming.reset();
+        mFormant = formantRatio();
+        mStarted = true;
+    }
+    const double formantTarget = formantRatio();
+    const double glide = 1.0 - std::exp(-1.0 / (kGlideSeconds * mSampleRate));
+    for (int i = 0; i < frameCount; ++i) {
+        const int64_t hopsBefore = mHopCount;
+        pushInput(input[i], true);
+        mFormant += glide * (formantTarget - mFormant);
+        if (mHopCount != hopsBefore) {
+            const Hop& hop = mHops[(size_t)(mHopCount % kHopHistory)];
+            const bool voiced = hop.pitch > 0.0f;
+            mVoice.period = voiced ? std::clamp(mSampleRate / midiToFrequency(hop.pitch), mMinPeriod, mMaxPeriod) : 0.0;
+            mVoice.ratio = std::pow(2.0, hop.shift / 12.0);
+        }
+        mVoice.formant = mFormant;
+        output[i] = mStreaming.render(mHistory, mHistory.written - 1 - mLatency, mVoice);
+    }
+}
+
 void LiveCorrector::process(const float* input, float* output, int frameCount, bool bypass) {
     frameCount = std::min(frameCount, mMaxFrames);
     if (frameCount <= 0) {
         return;
     }
 
+    if (mLowLatency && !bypass) {
+        processFast(input, output, frameCount);
+        return;
+    }
+
     for (int i = 0; i < frameCount; ++i) {
-        mHistory.data[(size_t)((uint64_t)mHistory.written & mHistory.mask)] = input[i];
-        ++mHistory.written;
-        if (++mSinceHop >= mHop) {
-            mSinceHop = 0;
-            if (!bypass) {
-                analyze();
-            }
-        }
+        pushInput(input[i], !bypass);
     }
 
     const int64_t blockEnd = mHistory.written - mLatency;
@@ -194,12 +240,12 @@ void LiveCorrector::process(const float* input, float* output, int frameCount, b
         std::fill(mAccumulator.begin(), mAccumulator.end(), 0.0f);
         mNextMark = (double)blockStart;
         mPolarity = 0;
-        mFormant = std::clamp(std::pow(2.0, mSettings.formantSemitones / 12.0), 0.5, 2.0);
+        mFormant = formantRatio();
         mStarted = true;
     }
 
     const auto accumulatorSize = (int64_t)mAccumulator.size();
-    const double formantTarget = std::clamp(std::pow(2.0, mSettings.formantSemitones / 12.0), 0.5, 2.0);
+    const double formantTarget = formantRatio();
 
     for (;;) {
         const double mark = mNextMark;

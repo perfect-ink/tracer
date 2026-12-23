@@ -35,14 +35,24 @@ int64_t findPeak(const Source& source, int64_t lo, int64_t hi, int& polarity) {
 }
 
 /*
+ The input a grain cut around `center` plays `offset` samples from its middle.
+ A formant ratio other than 1 reads the grain faster or slower, which moves
+ the formants.
+ */
+template <typename Source>
+float grainSample(const Source& source, int64_t center, int64_t offset, double formantRatio) {
+    return std::fabs(formantRatio - 1.0) > 1.0e-4
+        ? source.readInterpolated((double)center + (double)offset * formantRatio)
+        : source.sampleAt(center + offset);
+}
+
+/*
  Adds a two-period Hann grain cut around `center` into `out`, where
- out[outBase + half] lines up with the centre. A formant ratio other than 1
- reads the grain faster or slower, which moves the formants.
+ out[outBase + half] lines up with the centre.
  */
 template <typename Source>
 void addGrain(const Source& source, int64_t center, int64_t half, double formantRatio, float gain,
               float* out, int64_t outBase, int64_t outSize) {
-    const bool shiftFormants = std::fabs(formantRatio - 1.0) > 1.0e-4;
     const int64_t grainLength = half * 2 + 1;
     const double windowStep = 2.0 * M_PI / (double)(grainLength - 1);
     for (int64_t i = 0; i < grainLength; ++i) {
@@ -51,10 +61,7 @@ void addGrain(const Source& source, int64_t center, int64_t half, double formant
             continue;
         }
         const float window = (float)(0.5 - 0.5 * std::cos(windowStep * (double)i));
-        const float sample = shiftFormants
-            ? source.readInterpolated((double)center + (double)(i - half) * formantRatio)
-            : source.sampleAt(center - half + i);
-        out[outIndex] += sample * window * gain;
+        out[outIndex] += grainSample(source, center, i - half, formantRatio) * window * gain;
     }
 }
 
