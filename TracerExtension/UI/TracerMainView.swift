@@ -18,18 +18,15 @@ struct TracerMainView: View {
     @State private var pendingImport: PendingImport?
     @State private var importing = false
     @State private var importError: String?
+    /// Record or Play, whichever was used last: where turning Live off returns to.
+    @State private var editorMode = TracerMode.record
 
     var body: some View {
-        VStack(spacing: 0) {
-            toolbar
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-            VoltaDivider()
-            PianoRollView(editor: editor, pointsPerSecond: $pointsPerSecond, tool: tool)
-            VoltaDivider()
-            bottomBar
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+        ModeSwitch(mode: parameterTree.global.mode, editorMode: $editorMode) {
+            editorScreen
+        } live: {
+            LiveView(parameterTree: parameterTree, rawParameterTree: rawParameterTree, editor: editor,
+                     editorMode: editorMode)
         }
         .frame(minWidth: 720, minHeight: 460)
         .background(Color.voltaCanvas)
@@ -62,8 +59,23 @@ struct TracerMainView: View {
         }
     }
 
+    private var editorScreen: some View {
+        VStack(spacing: 0) {
+            toolbar
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            VoltaDivider()
+            PianoRollView(editor: editor, pointsPerSecond: $pointsPerSecond, tool: tool)
+            VoltaDivider()
+            bottomBar
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+        }
+    }
+
     private var toolbar: some View {
         HStack(spacing: 12) {
+            LiveToggle(mode: parameterTree.global.mode, editorMode: editorMode)
             ModePicker(param: parameterTree.global.mode)
             RecordingStatus(transport: editor.transport)
             Spacer()
@@ -142,37 +154,56 @@ struct TracerMainView: View {
     }
 }
 
-/// Record, Play or Live, bound to the Mode parameter so hosts can automate it.
+/// The editor, or the Live screen while Live is on. The editor's state stays in
+/// TracerMainView, so zoom and tool survive a trip to Live and back.
+private struct ModeSwitch<Editor: View, Live: View>: View {
+    @ObservedObject var mode: ObservableAUParameter
+    @Binding var editorMode: Int
+    @ViewBuilder let editor: () -> Editor
+    @ViewBuilder let live: () -> Live
+
+    var body: some View {
+        Group {
+            if TracerMode.isLive(mode) {
+                live()
+            } else {
+                editor()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: TracerMode.index(mode), initial: true) { _, index in
+            if index != TracerMode.live { editorMode = index }
+        }
+    }
+}
+
+/// Record or Play, bound to the Mode parameter so hosts can automate it.
 private struct ModePicker: View {
     @ObservedObject var param: ObservableAUParameter
 
     var body: some View {
         VoltaSegmentedControl("Mode", options: [
-            VoltaOption("Record", value: 0, symbol: "record.circle"),
-            VoltaOption("Play", value: 1, symbol: "play.fill"),
-            VoltaOption("Live", value: 2, symbol: "waveform"),
+            VoltaOption("Record", value: TracerMode.record, symbol: "record.circle"),
+            VoltaOption("Play", value: TracerMode.play, symbol: "play.fill"),
         ], selection: Binding(
-            get: { Int(param.value.rounded()) },
+            get: { TracerMode.index(param) },
             set: { param.value = AUValue($0) }
         ))
     }
 }
 
-/// Detection controls while recording, the selected notes' controls while
-/// playing, and the correction controls in Live mode.
+/// Detection controls while recording, and the selected notes' controls while
+/// playing.
 private struct ModeControls: View {
     @ObservedObject var mode: ObservableAUParameter
     var parameterTree: ObservableAUParameterGroup
     @ObservedObject var editor: TracerEditor
 
     var body: some View {
-        switch Int(mode.value.rounded()) {
-        case 0:
+        if TracerMode.index(mode) == TracerMode.record {
             ParameterControlsView(parameterTree: parameterTree)
-        case 1:
+        } else {
             NoteControlsView(editor: editor)
-        default:
-            LiveControlsView(parameterTree: parameterTree, editor: editor)
         }
     }
 }

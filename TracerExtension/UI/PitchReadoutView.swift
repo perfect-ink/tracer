@@ -8,6 +8,8 @@ import AudioToolbox
 /// them, so the UI has to pull.
 struct PitchReadoutView: View {
     let parameterTree: AUParameterTree
+    var noteSize: CGFloat = 28
+    var frequencySize: CGFloat = 11
 
     @State private var noteActive = false
     @State private var detectedNote: Float = 0
@@ -18,10 +20,10 @@ struct PitchReadoutView: View {
     var body: some View {
         VStack(spacing: 8) {
             Text(noteActive ? noteName(for: detectedNote) : "—")
-                .font(.system(size: 28, weight: .medium))
+                .font(.system(size: noteSize, weight: .medium))
                 .contentTransition(.numericText())
             Text(noteActive ? String(format: "%.1f Hz", detectedFrequency) : "No pitch detected")
-                .font(.system(size: 11).monospacedDigit())
+                .font(.system(size: frequencySize).monospacedDigit())
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)

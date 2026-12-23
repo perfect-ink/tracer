@@ -18,7 +18,7 @@ The Swift code has no tests yet. Check those changes with `make dev` by loading 
 
 ### Layout
 
-- `TracerExtension/DSP/`: realtime pitch detection (`YinPitchDetector`), note tracking (`NoteStateMachine`, `NoteTracer`), the recorded timeline (`TimelineAudio`), the edit model (`EditModel`), PSOLA playback (`PsolaRenderer`), live correction (`LiveCorrector`, `Scale`), MIDI helpers, and the DSP kernel. Everything here except the kernel builds without Apple frameworks, so `make test` can cover it.
+- `TracerExtension/DSP/`: realtime pitch detection (`YinPitchDetector`), note tracking (`NoteStateMachine`, `NoteTracer`), the recorded timeline (`TimelineAudio`), the edit model (`EditModel`), PSOLA playback (`PsolaRenderer`), live correction (`LiveCorrector`, `StreamingPsola`, `Scale`), MIDI helpers, and the DSP kernel. Everything here except the kernel builds without Apple frameworks, so `make test` can cover it.
 - `TracerExtension/Editor/`: the main-thread note model, saving and MIDI export.
 - `TracerExtension/Parameters/`: parameter addresses and the Swift parameter tree.
 - `TracerExtension/UI/`: the plugin's SwiftUI views.

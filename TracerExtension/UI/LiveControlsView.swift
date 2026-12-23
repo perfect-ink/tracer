@@ -50,9 +50,10 @@ struct LiveControlsView: View {
                             .foregroundStyle(palette.secondary)
                             .textSelection(.enabled)
                     }
-                    Button("Detect") { detectKey() }
-                        .disabled(editor.notes.isEmpty)
-                        .help("Set the key and scale from the traced notes")
+                    if !editor.notes.isEmpty {
+                        Button("Detect") { detectKey() }
+                            .help("Set the key and scale from the traced notes")
+                    }
                     Menu("Character") {
                         ForEach(LiveCharacter.all) { character in
                             Button(character.name) { apply(character) }
@@ -62,7 +63,7 @@ struct LiveControlsView: View {
                     .help("Set Retune Speed, Humanize and Formant to a starting point")
                     ParameterToggle(param: live.lowLatency)
                         .toggleStyle(.voltaSwitch)
-                        .help("Reacts sooner, but can't follow pitches below about 190 Hz")
+                        .help("For singing through on stage: 5 ms behind instead of 32. The first moment of each note comes out as sung")
                 }
                 HStack(spacing: 12) {
                     noteRow
