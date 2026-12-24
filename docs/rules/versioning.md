@@ -1,8 +1,13 @@
-<!-- agent-rules:synced from agent-rules@1.5.0+10 (906e099) sha256:dbcb24a20649. Edit agent-rules/docs/rules/versioning.md, then run `make rules`; local edits here are not kept. -->
+<!-- agent-rules:synced from agent-rules@6.0.0 (9f3f0d7) sha256:0bd6eaac16be. Edit agent-rules/docs/rules/versioning.md, then run `make rules`; local edits here are not kept. -->
 ## Versioning
 
-Applies only to projects that already have a `VERSION` file at the root. Don't create one.
+Applies to every project that has a version. On the `continuous` [release model](release-model.md) a version is optional (a deploy is identified by its commit SHA), but if the project keeps one, it follows these rules too.
 
-- **Semver.** `VERSION` holds the version as semver (`major.minor.patch`). Other parts of the app (the UI, a `/version` endpoint, build metadata) load it from that file rather than repeating it.
-- **Bump only in `make release`.** Never bump `VERSION` or tag as part of an ordinary change, a turn, or a backlog branch; `make release` does it when a release is cut (see [make-files.md](make-files.md)).
+- **The version is kept in a file, not only in git tags.** Agents in cloud sessions can't push tags, so a version that exists only as tags can't be bumped from them. Keep it in one committed file: the manifest the project already has (`package.json` `version`, `pyproject.toml`, `Cargo.toml`, `build.gradle`), or a root `VERSION` file when there is no manifest. Record which file in the project's `docs/project/`.
+- **One place only.** Never write the same version by hand into a second file (another manifest, `Info.plist`, a constant, a README badge). Code that needs it (the UI, `/health` or a `/version` endpoint, build metadata, an About screen) reads it from the version file at build time. If the version is duplicated, tell the user and offer to consolidate it into one file; don't remove a file the build reads without asking.
+- **Tags are made from it.** Each release still gets a semver git tag (`vX.Y.Z`) and a GitHub Release, but they are created from the version file by the release workflow (see [The `release` branch](release-model.md#the-release-branch)), never typed by hand. The tag records what was deployed; the file is where the version lives.
+- **Native apps released from the Mac.** macOS and iOS apps whose `make release` runs on the user's Mac (see [app-releases.md](app-releases.md)) may keep the version as tags only and stamp it into the built app from the tag, since the Mac can push tags.
+- **Semver.** Versions are `major.minor.patch`.
+- **Bump only in `make release`.** Never bump the version as part of an ordinary change, a turn, or a backlog branch; `make release` does it when a release is cut (see [make-files.md](make-files.md)). It commits the bump to main (`Release vX.Y.Z`) and then moves the `release` branch; if the file's version was never released (its tag doesn't exist yet), it releases that version without bumping.
+- **If pushing doesn't work, use the Mac.** When the session can't push main or `release` (refused with 403, or blocked by a permission check), run `make release` on the user's available Mac instead (for example through a Remote Control session in the repo's folder) rather than handing the command back. Pull the latest main there first, and report the released version.
 - **Which part to bump.** When it's unclear: bugs, patches and small fixes bump the patch (`x.x.n`); enhancements that affect the UI and new features bump the minor (`x.n.0`). Major bumps are the user's call.

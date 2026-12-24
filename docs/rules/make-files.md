@@ -1,4 +1,4 @@
-<!-- agent-rules:synced from agent-rules@1.5.0+10 (906e099) sha256:9d7cee3dce75. Edit agent-rules/docs/rules/make-files.md, then run `make rules`; local edits here are not kept. -->
+<!-- agent-rules:synced from agent-rules@6.0.0 (9f3f0d7) sha256:b2a747b4b61b. Edit agent-rules/docs/rules/make-files.md, then run `make rules`; local edits here are not kept. -->
 # Make Files
 
 make should be used for forgettable tasks that are common development and production workflows.
@@ -17,4 +17,4 @@ Some examples are:
 - make help - help for all make commands, grouped by category.
 - make all - alias for `make help`
 - make deploy - If theres a deployment script that isnt in CI, deploy the app directly.
-- make release - Bump the version and tag the release (see [versioning.md](versioning.md)). Only for projects with a `VERSION` file.
+- make release - Run the checks, bump the version in the version file and commit it to main (`PART=patch|minor`), push main, then fast-forward the `release` branch to main and push it; CI deploys and tags (see [versioning.md](versioning.md) and [release-model.md](release-model.md)). Only for projects that version their releases.

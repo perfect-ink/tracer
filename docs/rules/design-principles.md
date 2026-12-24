@@ -1,7 +1,7 @@
-<!-- agent-rules:synced from agent-rules@2.0.0 (e6de8a1) sha256:a4430666ec20. Edit agent-rules/docs/rules/design-principles.md, then run `make rules`; local edits here are not kept. -->
+<!-- agent-rules:synced from agent-rules@6.0.0 (9f3f0d7) sha256:c249dbbcbebb. Edit agent-rules/docs/rules/design-principles.md, then run `make rules`; local edits here are not kept. -->
 ## Design Principles
 
-These apply to every page, feature and backlog task. A task isn't done until it meets them. If the app has no UI, ignore them.
+These apply to every page, feature and backlog task. A task isn't done until it meets them. If the app has no UI, ignore them. Marketing sites are exempt; they follow [marketing-sites.md](marketing-sites.md) instead.
 
 ### 1. Responsive on all devices
 
