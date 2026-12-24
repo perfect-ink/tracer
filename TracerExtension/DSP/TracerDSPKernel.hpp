@@ -472,7 +472,7 @@ public:
                 break;
 
             case AURenderEventMIDIEventList:
-                handleEventList(event->MIDIEventList.eventList);
+                handleEventList(event->MIDIEventsList.eventList);
                 break;
 
             default:
