@@ -73,62 +73,77 @@ struct TracerMainView: View {
         }
     }
 
+    /*
+     The full toolbar when it fits, otherwise the same controls with the
+     segmented ones shown as icons only, so nothing ever runs off the window.
+     */
     private var toolbar: some View {
-        HStack(spacing: 12) {
+        ViewThatFits(in: .horizontal) {
+            toolbarContent(compact: false)
+            toolbarContent(compact: true)
+        }
+    }
+
+    private func toolbarContent(compact: Bool) -> some View {
+        HStack(spacing: 8) {
             LiveToggle(mode: parameterTree.global.mode, editorMode: editorMode)
+                .fixedSize()
             ModePicker(param: parameterTree.global.mode)
+                .labelStyle(compact ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
             RecordingStatus(transport: editor.transport)
-            Spacer()
-            Group {
-                iconButton("arrow.uturn.backward", help: "Undo") { editor.undo() }
-                    .keyboardShortcut("z", modifiers: .command)
-                    .disabled(!editor.canUndo)
-                iconButton("arrow.uturn.forward", help: "Redo") { editor.redo() }
-                    .keyboardShortcut("z", modifiers: [.command, .shift])
-                    .disabled(!editor.canRedo)
-            }
-            VoltaDivider().frame(height: 18)
+            Spacer(minLength: 8)
+            iconButton("arrow.uturn.backward", help: "Undo") { editor.undo() }
+                .keyboardShortcut("z", modifiers: .command)
+                .disabled(!editor.canUndo)
+            iconButton("arrow.uturn.forward", help: "Redo") { editor.redo() }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!editor.canRedo)
+            toolbarDivider
             VoltaSegmentedControl("Tool", options: [
                 VoltaOption("Select", value: PianoRollTool.pointer, symbol: "cursorarrow"),
                 VoltaOption("Draw", value: PianoRollTool.pencil, symbol: "pencil"),
             ], selection: $tool)
+            .labelStyle(compact ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
             .help("Select moves and stretches notes; Draw draws their pitch")
-            Group {
-                iconButton("scissors", help: "Split the selected notes at the playhead") { editor.splitSelected() }
-                    .disabled(editor.selection.isEmpty)
-                iconButton("arrow.triangle.merge", help: "Merge the selected notes") { editor.mergeSelected() }
-                    .disabled(!editor.canMerge)
-                iconButton("trash", help: "Delete the selected notes") { editor.deleteSelected() }
-                    .disabled(editor.selection.isEmpty)
-                iconButton("metronome", help: "Quantize note timing to the beat grid") { quantizing = true }
-                    .disabled(editor.notes.isEmpty)
-                    .popover(isPresented: $quantizing, arrowEdge: .bottom) {
-                        QuantizeView(editor: editor) { quantizing = false }
-                    }
-            }
-            VoltaDivider().frame(height: 18)
+            iconButton("scissors", help: "Split the selected notes at the playhead") { editor.splitSelected() }
+                .disabled(editor.selection.isEmpty)
+            iconButton("arrow.triangle.merge", help: "Merge the selected notes") { editor.mergeSelected() }
+                .disabled(!editor.canMerge)
+            iconButton("trash", help: "Delete the selected notes") { editor.deleteSelected() }
+                .disabled(editor.selection.isEmpty)
+            iconButton("metronome", help: "Quantize note timing to the beat grid") { quantizing = true }
+                .disabled(editor.notes.isEmpty)
+                .popover(isPresented: $quantizing, arrowEdge: .bottom) {
+                    QuantizeView(editor: editor) { quantizing = false }
+                }
+            toolbarDivider
             iconButton("minus.magnifyingglass", help: "Zoom out") { pointsPerSecond = max(20, pointsPerSecond / 1.5) }
             iconButton("plus.magnifyingglass", help: "Zoom in") { pointsPerSecond = min(1200, pointsPerSecond * 1.5) }
-            VoltaDivider().frame(height: 18)
-            if importing {
-                ProgressView().controlSize(.small)
+            toolbarDivider
+            // The spinner sits on the import button, so the toolbar doesn't shift while importing.
+            iconButton("square.and.arrow.down", help: "Import Audio: trace the notes of a vocal that's already recorded") {
+                choosingAudio = true
             }
-            Button("Import Audio") { choosingAudio = true }
-                .disabled(importing)
-                .help("Trace the notes of a vocal that's already recorded")
-            Button("Export MIDI") { exportingMIDI = true }
+            .disabled(importing)
+            .overlay {
+                if importing { ProgressView().controlSize(.small) }
+            }
+            iconButton("square.and.arrow.up", help: "Export the notes as a MIDI file") { exportingMIDI = true }
                 .disabled(editor.notes.isEmpty)
-            Button("Clear") { confirmingClear = true }
+            iconButton("xmark.bin", help: "Clear all notes and recorded audio") { confirmingClear = true }
                 .disabled(editor.notes.isEmpty && editor.regions.isEmpty)
         }
     }
 
+    private var toolbarDivider: some View {
+        VoltaDivider().frame(width: 1, height: 18)
+    }
+
     private var bottomBar: some View {
-        HStack(alignment: .center, spacing: 20) {
-            PitchReadoutView(parameterTree: rawParameterTree)
-                .frame(width: 120)
-            ModeControls(mode: parameterTree.global.mode, parameterTree: parameterTree, editor: editor)
-            Spacer()
+        HStack(spacing: 0) {
+            ModeControls(mode: parameterTree.global.mode, parameterTree: parameterTree,
+                         rawParameterTree: rawParameterTree, editor: editor)
+            Spacer(minLength: 0)
         }
     }
 
@@ -146,12 +161,38 @@ struct TracerMainView: View {
 
     private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .frame(width: 18, height: 18)
+            ToolbarIcon(symbol: symbol)
         }
+        .buttonStyle(.voltaHover)
         .help(help)
         .accessibilityLabel(help)
     }
+}
+
+/// A borderless toolbar icon: the whole 28-point square responds, and it dims when disabled.
+private struct ToolbarIcon: View {
+    let symbol: String
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.voltaPalette) private var palette
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 14))
+            .foregroundStyle(palette.text)
+            .frame(width: 28, height: 28)
+            .opacity(isEnabled ? 1 : VoltaDesign.disabledOpacity)
+    }
+}
+
+/// Lets one view switch between label styles.
+private struct AnyLabelStyle: LabelStyle {
+    private let make: (Configuration) -> AnyView
+
+    init<Style: LabelStyle>(_ style: Style) {
+        make = { AnyView(style.makeBody(configuration: $0)) }
+    }
+
+    func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }
 
 /// The editor, or the Live screen while Live is on. The editor's state stays in
@@ -192,17 +233,24 @@ private struct ModePicker: View {
     }
 }
 
-/// Detection controls while recording, and the selected notes' controls while
-/// playing.
+/// The incoming pitch and detection controls while recording, and the
+/// selected notes' controls while playing.
 private struct ModeControls: View {
     @ObservedObject var mode: ObservableAUParameter
     var parameterTree: ObservableAUParameterGroup
+    let rawParameterTree: AUParameterTree
     @ObservedObject var editor: TracerEditor
 
     var body: some View {
         if TracerMode.index(mode) == TracerMode.record {
-            ParameterControlsView(parameterTree: parameterTree)
+            HStack(alignment: .center, spacing: 20) {
+                PitchReadoutView(parameterTree: rawParameterTree)
+                    .frame(width: 120)
+                ParameterControlsView(parameterTree: parameterTree)
+            }
         } else {
+            // No pitch readout here: the incoming pitch matters while
+            // recording, and the note knobs need the room.
             NoteControlsView(editor: editor)
         }
     }
@@ -214,10 +262,14 @@ private struct RecordingStatus: View {
     var body: some View {
         if transport.isRecording {
             Label("Recording", systemImage: "circle.fill")
+                .lineLimit(1)
                 .font(.system(size: 11))
                 .foregroundStyle(.red)
         } else if transport.droppedAudio {
             Text("Some audio was missed while recording")
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help("Some audio was missed while recording")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
         }

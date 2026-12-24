@@ -26,7 +26,7 @@ let TracerParameterSpecs = ParameterTreeSpec {
         ParameterSpec(
             address: .gateThreshold,
             identifier: "gateThreshold",
-            name: "Gate Threshold",
+            name: "Gate",
             units: .decibels,
             valueRange: -80.0...0.0,
             defaultValue: -40.0

@@ -22,22 +22,26 @@ struct NoteControlsView: View {
                     Text(String(format: "Sung %@", TracedNote.name(ofPitch: first.center)))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                    if editor.selectionHasDrawing {
+                        // Under the name, so the knob row stays narrow enough for small windows.
+                        Button("Reset Drawn Pitch") { editor.resetDrawnPitch() }
+                            .buttonStyle(.voltaLink)
+                            .help("Put the selected notes back on their traced pitch")
+                            .padding(.top, 4)
+                    }
                 }
-                .frame(width: 88, alignment: .leading)
+                .frame(width: 120, alignment: .leading)
                 knob("Pitch Center", spec: Self.percent, value: first.centerAmount) { $0.centerAmount = $1 }
                 knob("Pitch Drift", spec: Self.percent, value: first.driftAmount) { $0.driftAmount = $1 }
                 knob("Vibrato", spec: Self.vibrato, value: first.vibratoAmount) { $0.vibratoAmount = $1 }
                 knob("Transition", spec: Self.transition, value: first.transitionSeconds) { $0.transitionSeconds = $1 }
                 knob("Gain", spec: Self.gain, value: first.gainDb) { $0.gainDb = $1 }
                 knob("Formant", spec: Self.formant, value: first.formantSemitones) { $0.formantSemitones = $1 }
-                if editor.selectionHasDrawing {
-                    Button("Reset Drawn Pitch") { editor.resetDrawnPitch() }
-                        .help("Put the selected notes back on their traced pitch")
-                }
             }
         } else {
             Text("Select notes to adjust them. Drag to move, drag an edge to stretch, double-click to split.")
                 .font(.system(size: 11))
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(.secondary)
         }
     }
