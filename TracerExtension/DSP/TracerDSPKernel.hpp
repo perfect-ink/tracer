@@ -286,26 +286,32 @@ public:
      */
     void beginRenderCycle(AUEventSampleTime sampleTime, AUAudioFrameCount frameCount) {
         mCycleSampleTime = sampleTime;
-        if (mTransportStateBlock) {
-            AUHostTransportStateFlags flags = 0;
-            double position = 0.0, cycleStart = 0.0, cycleEnd = 0.0;
-            if (mTransportStateBlock(&flags, &position, &cycleStart, &cycleEnd)) {
-                mCycleTimeline = (int64_t)std::llround(position);
-                mTransportMoving = (flags & AUHostTransportStateMoving) != 0;
-            } else {
-                mTransportMoving = false;
-            }
+        double tempo = 0.0, beat = 0.0;
+        const bool haveBeat = mMusicalContextBlock &&
+                              mMusicalContextBlock(&tempo, nullptr, nullptr, &beat, nullptr, nullptr) && tempo > 0.0;
+        if (haveBeat) {
+            mEditor->tempo.store(tempo, std::memory_order_relaxed);
+        }
+
+        AUHostTransportStateFlags flags = 0;
+        double position = 0.0, cycleStart = 0.0, cycleEnd = 0.0;
+        if (mTransportStateBlock && mTransportStateBlock(&flags, &position, &cycleStart, &cycleEnd)) {
+            mCycleTimeline = (int64_t)std::llround(position);
+            mTransportMoving = (flags & AUHostTransportStateMoving) != 0;
+        } else if (haveBeat) {
+            // A host that gives the beat but not the transport state: it's
+            // moving while the beat advances, and the beat says where.
+            mCycleTimeline = (int64_t)std::llround(beat * 60.0 / tempo * mSampleRate);
+            mTransportMoving = mHaveLastBeat && beat != mLastBeat;
+        } else if (mTransportStateBlock || mMusicalContextBlock) {
+            mTransportMoving = false;
         } else {
             mCycleTimeline = mFreeRunTimeline;
             mFreeRunTimeline += frameCount;
             mTransportMoving = true;
         }
-        if (mMusicalContextBlock) {
-            double tempo = 0.0;
-            if (mMusicalContextBlock(&tempo, nullptr, nullptr, nullptr, nullptr, nullptr) && tempo > 0.0) {
-                mEditor->tempo.store(tempo, std::memory_order_relaxed);
-            }
-        }
+        mHaveLastBeat = haveBeat;
+        mLastBeat = beat;
         mEditor->transportMoving.store(mTransportMoving, std::memory_order_relaxed);
         mEditor->playheadSeconds.store((double)mCycleTimeline / mSampleRate, std::memory_order_relaxed);
     }
@@ -722,6 +728,8 @@ private:
     int64_t mCycleTimeline = 0;
     int64_t mFreeRunTimeline = 0;
     bool mTransportMoving = false;
+    bool mHaveLastBeat = false;
+    double mLastBeat = 0.0;
 
     bool mSegmentOpen = false;
     int64_t mRecordExpected = 0;

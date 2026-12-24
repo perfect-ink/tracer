@@ -51,6 +51,7 @@ Tracer records a vocal on the host timeline, traces its notes, and lets the pers
 
 ## History
 
+- Changed 2026-12-24: when a host gives the beat position but no transport state, Record mode treats the transport as moving while the beat advances and places the take by that beat. Before, such a host never recorded.
 - Fixed 2026-12-24: notes recorded away from the start of the song, or outside the C4 area, were off screen because the piano roll never scrolled; it now follows the playhead and new notes. A take's re-trace no longer replaces the live notes when it finds none.
 - Fixed 2026-12-24: the editor's toolbar was wider than the window, which cut off its left side and squeezed Import Audio into one letter. Toolbar buttons are now borderless icons (Import Audio, Export MIDI and Clear included), the Record/Play and Select/Draw controls drop their words when the window is narrow, the Play-mode note knobs fit without the pitch readout, and Gate Threshold is now called Gate so its label fits.
 - Implemented 2026-12-24: more accurate note recognition for imports and finished takes (several pitch guesses per hop with a Viterbi path, a second pass inside the singer's range, splits on level dips, unpitched sounds left out, vibrato and scoops kept inside one note, median pitch of each note's middle, analysis down to 55 Hz). On the synthetic test phrases F1 went from 0.44 to 1.00. C++ tests pass on Linux; the Swift re-trace after recording hasn't been built on a Mac or tried on real vocals.
