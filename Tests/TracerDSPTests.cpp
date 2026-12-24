@@ -857,6 +857,17 @@ void testImportOptions() {
 
 }  // namespace
 
+void testTakeContinuity() {
+    const double rate = 48000.0;
+    check(TimelineAudio::continuesTake(1024, 1024, rate), "an exact continuation continues the take");
+    check(TimelineAudio::continuesTake(1025, 1024, rate), "a one-sample rounding jump continues the take");
+    check(TimelineAudio::continuesTake(1023, 1024, rate), "a one-sample step back continues the take");
+    check(TimelineAudio::continuesTake(1024 + 480, 1024, rate), "a 10 ms jump continues the take");
+    check(!TimelineAudio::continuesTake(1024 + 4800, 1024, rate), "a 100 ms jump starts a new take");
+    check(!TimelineAudio::continuesTake(0, 96000, rate), "a loop back to the start starts a new take");
+    std::printf("ok   take continuity tolerates host rounding\n");
+}
+
 int main() {
     testTimelineAudio();
     testEditModel();
@@ -865,6 +876,7 @@ int main() {
     testOfflineTracer();
     testNoteRecognition();
     testImportOptions();
+    testTakeContinuity();
     testRendererPitchShift();
     testRendererCorrection();
     testRendererTimeStretch();

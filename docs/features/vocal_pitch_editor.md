@@ -51,6 +51,7 @@ Tracer records a vocal on the host timeline, traces its notes, and lets the pers
 
 ## History
 
+- Fixed 2026-12-24: a take no longer breaks when the host's position is a few samples off from one buffer to the next (up to 10 ms; a bigger jump, such as a loop or seek, still starts a new take), and a host that says it's playing but repeats the last position is treated as moving on. Before, either could leave Capture with no notes. Found with a test host on the Mac; not yet confirmed in Ableton Live.
 - Changed 2026-12-24: the Record mode is now called Capture (its icon is a waveform), and messages say "capturing" instead of "recording", since the plugin captures the vocal and its notes rather than recording to a track. Only the wording changed; the parameter value and saved state are the same. The standalone app's Record button still records the mic.
 - Changed 2026-12-24: when a host gives the beat position but no transport state, Record mode treats the transport as moving while the beat advances and places the take by that beat. Before, such a host never recorded.
 - Fixed 2026-12-24: notes recorded away from the start of the song, or outside the C4 area, were off screen because the piano roll never scrolled; it now follows the playhead and new notes. A take's re-trace no longer replaces the live notes when it finds none.

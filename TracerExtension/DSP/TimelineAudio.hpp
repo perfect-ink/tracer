@@ -59,6 +59,18 @@ public:
     static int64_t chunkIndex(int64_t sample) { return sample >= 0 ? sample / kChunkSamples : -1; }
     static int64_t maxSamples() { return kChunkSamples * kMaxChunks; }
 
+    /*
+     Whether a buffer the host placed at `timeline` carries on the take that
+     was expected to continue at `expected`. Hosts round their position, so
+     it can be a few samples off from one buffer to the next; only a jump
+     of more than 10 ms (a seek, a loop) starts a new take.
+     */
+    static bool continuesTake(int64_t timeline, int64_t expected, double sampleRate) {
+        const int64_t tolerance = std::max<int64_t>(64, (int64_t)(sampleRate * 0.010));
+        const int64_t jump = timeline - expected;
+        return jump >= -tolerance && jump <= tolerance;
+    }
+
     // MARK: Main thread
 
     // Allocates (zeroed) every chunk that overlaps [from, to).

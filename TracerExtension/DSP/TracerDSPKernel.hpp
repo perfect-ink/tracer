@@ -296,8 +296,14 @@ public:
         AUHostTransportStateFlags flags = 0;
         double position = 0.0, cycleStart = 0.0, cycleEnd = 0.0;
         if (mTransportStateBlock && mTransportStateBlock(&flags, &position, &cycleStart, &cycleEnd)) {
-            mCycleTimeline = (int64_t)std::llround(position);
+            const int64_t hostTimeline = (int64_t)std::llround(position);
             mTransportMoving = (flags & AUHostTransportStateMoving) != 0;
+            // A host that says it's moving but repeats last cycle's position
+            // hasn't updated it yet: carry on from where that cycle ended.
+            const bool stuck = mTransportMoving && mHaveHostTimeline && hostTimeline == mLastHostTimeline;
+            mCycleTimeline = stuck ? mLastCycleEnd : hostTimeline;
+            mHaveHostTimeline = true;
+            mLastHostTimeline = hostTimeline;
         } else if (haveBeat) {
             // A host that gives the beat but not the transport state: it's
             // moving while the beat advances, and the beat says where.
@@ -312,6 +318,7 @@ public:
         }
         mHaveLastBeat = haveBeat;
         mLastBeat = beat;
+        mLastCycleEnd = mCycleTimeline + (int64_t)frameCount;
         mEditor->transportMoving.store(mTransportMoving, std::memory_order_relaxed);
         mEditor->playheadSeconds.store((double)mCycleTimeline / mSampleRate, std::memory_order_relaxed);
     }
@@ -529,7 +536,7 @@ private:
     // MARK: Recording
 
     void record(const float* input, int64_t timeline, AUAudioFrameCount frameCount) {
-        if (!mSegmentOpen || timeline != mRecordExpected) {
+        if (!mSegmentOpen || !TimelineAudio::continuesTake(timeline, mRecordExpected, mSampleRate)) {
             closeRecording();
             mSegmentOpen = true;
             sendSegmentEvent(TraceEvent::SegmentStart, timeline);
@@ -588,7 +595,7 @@ private:
     // MARK: Playback MIDI
 
     void emitPlaybackMidi(const EditSnapshot& edits, int64_t timeline, AUEventSampleTime bufferStartTime, AUAudioFrameCount frameCount) {
-        if (timeline != mPlaybackExpected) {
+        if (!TimelineAudio::continuesTake(timeline, mPlaybackExpected, mSampleRate)) {
             stopPlaybackNote(bufferStartTime);
         }
         mPlaybackExpected = timeline + (int64_t)frameCount;
@@ -729,6 +736,9 @@ private:
     int64_t mFreeRunTimeline = 0;
     bool mTransportMoving = false;
     bool mHaveLastBeat = false;
+    bool mHaveHostTimeline = false;
+    int64_t mLastHostTimeline = 0;
+    int64_t mLastCycleEnd = 0;
     double mLastBeat = 0.0;
 
     bool mSegmentOpen = false;
