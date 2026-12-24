@@ -134,6 +134,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             regions = RecordedRegion.merged(regions + [region])
             liveRegion = nil
             openNotes = [:]
+            retrace(region, replacing: segmentNotes)
         case .noteStart:
             let note = TracedNote(sourceStart: event.time, sourceEnd: event.time + TracedNote.minimumLength,
                                   center: event.value, velocity: Double(event.velocity) * 127)
@@ -156,6 +157,57 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         case nil:
             break
         }
+    }
+
+    /*
+     Record mode traces hop by hop as you sing, so MIDI can go out live. Once
+     the take ends it's traced again with all of it in view (PitchTrack.hpp),
+     which finds the notes more accurately, and those notes and that pitch
+     curve replace the live ones, unless the live notes were edited first.
+     */
+    private func retrace(_ region: RecordedRegion, replacing ids: Set<UUID>) {
+        guard let audioUnit, !ids.isEmpty else { return }
+        let sampleRate = audioUnit.kernel.sampleRate()
+        let hop = Int64(audioUnit.kernel.hopSize())
+        let first = Int64((region.start * sampleRate).rounded(.down)) / hop * hop
+        let count = Int64((region.end * sampleRate).rounded(.up)) - first
+        guard count > hop else { return }
+        var samples = [Float](repeating: 0, count: Int(count))
+        audioUnit.kernel.copyAudio(first, &samples, count)
+        let liveNotes = notes.filter { ids.contains($0.id) }
+
+        var options = TraceOptions()
+        options.gateThresholdDb = audioUnit.kernel.getParameter(TracerParameterAddress.gateThreshold.rawValue)
+        options.sensitivity = audioUnit.kernel.getParameter(TracerParameterAddress.sensitivity.rawValue)
+        Task { @MainActor [weak self] in
+            let take = await Task.detached(priority: .userInitiated) { [options] in
+                AudioImport.trace(samples, sampleRate: sampleRate, startSample: first, options: options)
+            }.value
+            self?.apply(take, replacing: liveNotes)
+        }
+    }
+
+    @MainActor
+    private func apply(_ take: AudioImport.Take, replacing liveNotes: [TracedNote]) {
+        guard let audioUnit else { return }
+        let ids = Set(liveNotes.map(\.id))
+        guard notes.filter({ ids.contains($0.id) }) == liveNotes else { return }
+        take.curve.withUnsafeBufferPointer { buffer in
+            audioUnit.kernel.loadCurve(take.firstHop, buffer.baseAddress, Int64(buffer.count))
+        }
+        notes.removeAll { ids.contains($0.id) }
+        selection.subtract(ids)
+        curveCache = [:]
+        // handle() files new notes under the take being recorded; keep that
+        // list as it is in case another take has started.
+        let recording = segmentNotes
+        for event in take.events {
+            let kind = EventKind(rawValue: event.kind)
+            if kind == .noteStart || kind == .noteEnd {
+                handle(event)
+            }
+        }
+        segmentNotes = recording
     }
 
     /// Recording over audio replaces it, so notes sung there go.

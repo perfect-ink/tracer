@@ -32,6 +32,11 @@ enum AudioImport {
     static func trace(_ url: URL, sampleRate: Double, startSample: Int64, maxSamples: Int64,
                       options: TraceOptions) throws -> Take {
         let samples = try readMono(url, sampleRate: sampleRate, maxSamples: maxSamples)
+        return trace(samples, sampleRate: sampleRate, startSample: startSample, options: options)
+    }
+
+    /// Traces mono samples already in memory, such as a take just recorded.
+    static func trace(_ samples: [Float], sampleRate: Double, startSample: Int64, options: TraceOptions) -> Take {
         var tracer = OfflineTracer()
         samples.withUnsafeBufferPointer { buffer in
             tracer.trace(buffer.baseAddress, Int64(buffer.count), sampleRate, startSample, options)

@@ -13,6 +13,7 @@
 #include "OfflineTracer.hpp"
 #include "PsolaRenderer.hpp"
 #include "Scale.hpp"
+#include "SyntheticVocal.hpp"
 #include "TimelineAudio.hpp"
 #include "YinPitchDetector.hpp"
 
@@ -731,6 +732,36 @@ void testOfflineTracer() {
     check(tracer.curveAt(gapHop) == 0.0f, "and is unvoiced in the silence");
 }
 
+// Sung phrases with known notes (SyntheticVocal.hpp): scoops, vibrato,
+// repeated notes, breaths and "s", a weak fundamental, low and high voices
+// and a noisy room. The hop-by-hop tracer this replaced scored F1 0.44 here.
+void testNoteRecognition() {
+    for (double rate : {44100.0, 48000.0, 96000.0}) {
+        synthvocal::Score total;
+        int octaveErrors = 0;
+        for (const synthvocal::Phrase& phrase : synthvocal::phrases()) {
+            const std::vector<float> audio = synthvocal::render(phrase, rate);
+            OfflineTracer tracer;
+            tracer.trace(audio.data(), (int64_t)audio.size(), rate, 0, TraceOptions{});
+            std::vector<TraceEvent> events;
+            for (int32_t i = 0; i < tracer.eventCount(); ++i) {
+                events.push_back(tracer.eventAt(i));
+            }
+            const synthvocal::Score score = synthvocal::score(phrase, synthvocal::notesIn(events));
+            total.expected += score.expected;
+            total.found += score.found;
+            total.correct += score.correct;
+            octaveErrors += score.octaveErrors;
+            if (rate == 48000.0) {
+                std::printf("     %-32s %d of %d notes right, %d found\n", phrase.name, score.correct, score.expected, score.found);
+            }
+        }
+        std::printf("     at %.0f Hz: precision %.2f, recall %.2f, F1 %.2f\n", rate, total.precision(), total.recall(), total.f1());
+        check(total.f1() >= 0.95, "sung phrases trace to their notes (F1 at least 0.95)");
+        check(octaveErrors == 0, "with no octave errors");
+    }
+}
+
 void testKeyDetection() {
     // Each scale note sung for the same time.
     double cMajor[12] = {1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1};
@@ -832,6 +863,7 @@ int main() {
     testExchangeAndQueue();
     testNoteTracer();
     testOfflineTracer();
+    testNoteRecognition();
     testImportOptions();
     testRendererPitchShift();
     testRendererCorrection();

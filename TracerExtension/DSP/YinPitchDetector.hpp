@@ -8,6 +8,12 @@ struct PitchEstimate {
     bool valid = false;
 };
 
+// One dip in YIN's difference function: a possible period.
+struct PitchCandidate {
+    double frequencyHz = 0.0;
+    double dip = 1.0;  // the normalized difference there; lower is more periodic
+};
+
 // Monophonic fundamental-frequency estimator (de Cheveigne & Kawahara, YIN).
 // prepare() allocates; analyze() is render-thread safe once prepared.
 class YinPitchDetector {
@@ -17,8 +23,18 @@ public:
     // `window` must point to exactly windowSize samples.
     PitchEstimate analyze(const float* window);
 
+    // Every dip below kCandidateCeiling, in order of period (shortest
+    // first), up to `maxCount`. Offline tracing keeps them all and picks the
+    // likeliest line through them, rather than trusting one hop's best guess.
+    int candidates(const float* window, PitchCandidate* out, int maxCount);
+
 private:
+    void computeCmndf(const float* window);
+    // The refined lag and dip around a local minimum at `tau`.
+    void refine(int tau, double& refinedTau, double& minValue) const;
+
     static constexpr double kAbsoluteThreshold = 0.10;
+    static constexpr double kCandidateCeiling = 0.8;
     static constexpr double kMinFrequencyHz = 55.0;
     static constexpr double kMaxFrequencyHz = 1500.0;
 

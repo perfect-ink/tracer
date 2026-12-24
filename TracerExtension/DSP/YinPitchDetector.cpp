@@ -14,12 +14,7 @@ void YinPitchDetector::prepare(double sampleRate, int windowSize) {
     mCmndf.assign(mMaxLag + 1, 0.0);
 }
 
-PitchEstimate YinPitchDetector::analyze(const float* window) {
-    PitchEstimate result;
-    if (mMaxLag < 2 || mWindowSize <= 0) {
-        return result;
-    }
-
+void YinPitchDetector::computeCmndf(const float* window) {
     // Difference function: d(tau) = sum_i (x[i] - x[i+tau])^2
     mDifference[0] = 0.0;
     for (int tau = 1; tau <= mMaxLag; ++tau) {
@@ -53,6 +48,54 @@ PitchEstimate YinPitchDetector::analyze(const float* window) {
         runningSum += mDifference[tau];
         mCmndf[tau] = (runningSum > 0.0) ? (mDifference[tau] * (double)tau / runningSum) : 1.0;
     }
+}
+
+void YinPitchDetector::refine(int tau, double& refinedTau, double& minValue) const {
+    refinedTau = (double)tau;
+    minValue = mCmndf[tau];
+    if (tau > 0 && tau < mMaxLag) {
+        const double y0 = mCmndf[tau - 1];
+        const double y1 = mCmndf[tau];
+        const double y2 = mCmndf[tau + 1];
+        const double denom = y0 - 2.0 * y1 + y2;
+        if (std::abs(denom) > 1.0e-12) {
+            const double shift = std::clamp(0.5 * (y0 - y2) / denom, -1.0, 1.0);
+            refinedTau = (double)tau + shift;
+            minValue = y1 - 0.25 * (y0 - y2) * shift;
+        }
+    }
+}
+
+int YinPitchDetector::candidates(const float* window, PitchCandidate* out, int maxCount) {
+    if (mMaxLag < 3 || mWindowSize <= 0 || maxCount <= 0) {
+        return 0;
+    }
+    computeCmndf(window);
+    int count = 0;
+    for (int tau = 2; tau < mMaxLag && count < maxCount; ++tau) {
+        if (mCmndf[tau] >= kCandidateCeiling || mCmndf[tau] > mCmndf[tau - 1] || mCmndf[tau] > mCmndf[tau + 1]) {
+            continue;
+        }
+        double refinedTau = 0.0, minValue = 1.0;
+        refine(tau, refinedTau, minValue);
+        if (refinedTau <= 0.0) {
+            continue;
+        }
+        const double frequency = mSampleRate / refinedTau;
+        if (frequency < kMinFrequencyHz || frequency > kMaxFrequencyHz) {
+            continue;
+        }
+        out[count++] = PitchCandidate{frequency, std::clamp(minValue, 0.0, 1.0)};
+    }
+    return count;
+}
+
+PitchEstimate YinPitchDetector::analyze(const float* window) {
+    PitchEstimate result;
+    if (mMaxLag < 2 || mWindowSize <= 0) {
+        return result;
+    }
+    computeCmndf(window);
 
     // Absolute threshold: first dip below threshold, refined to its local minimum.
     int tauEstimate = -1;
@@ -81,19 +124,9 @@ PitchEstimate YinPitchDetector::analyze(const float* window) {
     }
 
     // Parabolic interpolation around the chosen minimum for sub-sample lag accuracy.
-    double refinedTau = (double)tauEstimate;
-    double minValue = mCmndf[tauEstimate];
-    if (tauEstimate > 0 && tauEstimate < mMaxLag) {
-        double y0 = mCmndf[tauEstimate - 1];
-        double y1 = mCmndf[tauEstimate];
-        double y2 = mCmndf[tauEstimate + 1];
-        double denom = y0 - 2.0 * y1 + y2;
-        if (std::abs(denom) > 1.0e-12) {
-            double shift = std::clamp(0.5 * (y0 - y2) / denom, -1.0, 1.0);
-            refinedTau = (double)tauEstimate + shift;
-            minValue = y1 - 0.25 * (y0 - y2) * shift;
-        }
-    }
+    double refinedTau = 0.0;
+    double minValue = 1.0;
+    refine(tauEstimate, refinedTau, minValue);
 
     if (refinedTau <= 0.0) {
         return result;
