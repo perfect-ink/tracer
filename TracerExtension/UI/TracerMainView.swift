@@ -52,7 +52,7 @@ struct TracerMainView: View {
         } message: {
             Text(importError ?? "")
         }
-        .confirmationDialog("Clear all notes and recorded audio?", isPresented: $confirmingClear) {
+        .confirmationDialog("Clear all notes and captured audio?", isPresented: $confirmingClear) {
             Button("Clear", role: .destructive) { editor.clearAll() }
         } message: {
             Text("This can't be undone.")
@@ -130,7 +130,7 @@ struct TracerMainView: View {
             }
             iconButton("square.and.arrow.up", help: "Export the notes as a MIDI file") { exportingMIDI = true }
                 .disabled(editor.notes.isEmpty)
-            iconButton("xmark.bin", help: "Clear all notes and recorded audio") { confirmingClear = true }
+            iconButton("xmark.bin", help: "Clear all notes and captured audio") { confirmingClear = true }
                 .disabled(editor.notes.isEmpty && editor.regions.isEmpty)
         }
     }
@@ -218,13 +218,13 @@ private struct ModeSwitch<Editor: View, Live: View>: View {
     }
 }
 
-/// Record or Play, bound to the Mode parameter so hosts can automate it.
+/// Capture or Play, bound to the Mode parameter so hosts can automate it.
 private struct ModePicker: View {
     @ObservedObject var param: ObservableAUParameter
 
     var body: some View {
         VoltaSegmentedControl("Mode", options: [
-            VoltaOption("Record", value: TracerMode.record, symbol: "record.circle"),
+            VoltaOption("Capture", value: TracerMode.record, symbol: "waveform"),
             VoltaOption("Play", value: TracerMode.play, symbol: "play.fill"),
         ], selection: Binding(
             get: { TracerMode.index(param) },
@@ -261,15 +261,15 @@ private struct RecordingStatus: View {
 
     var body: some View {
         if transport.isRecording {
-            Label("Recording", systemImage: "circle.fill")
+            Label("Capturing", systemImage: "circle.fill")
                 .lineLimit(1)
                 .font(.system(size: 11))
                 .foregroundStyle(.red)
         } else if transport.droppedAudio {
-            Text("Some audio was missed while recording")
+            Text("Some audio was missed while capturing")
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .help("Some audio was missed while recording")
+                .help("Some audio was missed while capturing")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
         }

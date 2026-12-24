@@ -46,7 +46,7 @@ let TracerParameterSpecs = ParameterTreeSpec {
             units: .indexed,
             valueRange: 0.0...2.0,
             defaultValue: 0.0,
-            valueStrings: ["Record", "Play", "Live"]
+            valueStrings: ["Capture", "Play", "Live"]
         )
         ParameterSpec(
             address: .pitchBendEnable,

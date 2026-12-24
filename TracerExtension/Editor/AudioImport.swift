@@ -14,7 +14,7 @@ enum AudioImport {
             case .unreadable: return "Tracer couldn't read that file as audio."
             case .tooLong: return "That file is longer than Tracer can hold (about 90 minutes)."
             case .empty: return "That file has no audio in it."
-            case .recording: return "Stop recording before importing audio."
+            case .recording: return "Stop capturing before importing audio."
             }
         }
     }
