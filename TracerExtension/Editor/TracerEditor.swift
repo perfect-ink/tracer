@@ -192,6 +192,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         guard let audioUnit else { return }
         let ids = Set(liveNotes.map(\.id))
         guard notes.filter({ ids.contains($0.id) }) == liveNotes else { return }
+        // If the whole-take tracer heard nothing the live one did, keep the live notes.
+        guard take.events.contains(where: { EventKind(rawValue: $0.kind) == .noteStart }) else { return }
         take.curve.withUnsafeBufferPointer { buffer in
             audioUnit.kernel.loadCurve(take.firstHop, buffer.baseAddress, Int64(buffer.count))
         }

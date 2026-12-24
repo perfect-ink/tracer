@@ -25,6 +25,10 @@ struct PianoRollView: View {
     /// The last point of a pencil stroke, in seconds and pitch.
     @State private var stroke: (time: Double, pitch: Double)?
     @State private var hoverHandle: PianoRollLayout.Handle?
+    /// Where the roll last scrolled itself to, so it can follow the playhead
+    /// and show notes as they arrive.
+    @State private var followPoint: CGPoint?
+    private static let followID = "follow"
     @FocusState private var focused: Bool
     @AppStorage(QuantizeSettings.divisionKey) private var quantizeDivision = QuantizeSettings.defaultDivision
 
@@ -51,6 +55,41 @@ struct PianoRollView: View {
     }
 
     var body: some View {
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                scrollView
+                    .onChange(of: followPoint) { _, point in
+                        guard point != nil else { return }
+                        // After the anchor has moved to its new place.
+                        DispatchQueue.main.async {
+                            withAnimation(VoltaDesign.animation) {
+                                proxy.scrollTo(Self.followID, anchor: .leading)
+                            }
+                        }
+                    }
+                    .background {
+                        PlayheadFollower(transport: editor.transport, layout: layout,
+                                         viewportWidth: viewport.size.width) { seconds in
+                            follow(seconds: seconds)
+                        }
+                    }
+            }
+        }
+        .onChange(of: editor.notes.isEmpty) { _, isEmpty in
+            // Notes just arrived (an import, or a take): show the first ones.
+            if !isEmpty, !editor.transport.isMoving, let first = editor.notes.min(by: { $0.start < $1.start }) {
+                follow(seconds: max(0, first.start - 0.5))
+            }
+        }
+    }
+
+    /// Scrolls so `seconds` is at the left edge, centred on the latest notes' pitch.
+    private func follow(seconds: Double) {
+        let recent = editor.notes.max(by: { $0.start < $1.start })?.pitch ?? 60
+        followPoint = CGPoint(x: max(0.5, layout.x(seconds)), y: layout.y(recent) + PianoRollLayout.rowHeight / 2)
+    }
+
+    private var scrollView: some View {
         ScrollView([.horizontal, .vertical]) {
             ZStack(alignment: .topLeading) {
                 Canvas { context, size in
@@ -63,6 +102,13 @@ struct PianoRollView: View {
                     }
                 }
                 PlayheadView(transport: editor.transport, layout: layout)
+                if let followPoint {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .position(followPoint)
+                        .id(Self.followID)
+                        .allowsHitTesting(false)
+                }
             }
             .frame(width: contentSize.width, height: contentSize.height)
             .contentShape(Rectangle())
@@ -325,6 +371,38 @@ struct PianoRollView: View {
             drawing = true
         }
         context.stroke(path, with: .color(palette.text.opacity(selected ? 0.9 : 0.6)), lineWidth: 1)
+    }
+}
+
+/*
+ While the host transport runs, keeps the playhead in view by turning the
+ page when it nears the right edge, as a DAW does. It watches the transport
+ on its own, so the notes don't redraw on every playhead tick.
+ */
+private struct PlayheadFollower: View {
+    @ObservedObject var transport: TracerTransport
+    let layout: PianoRollLayout
+    let viewportWidth: CGFloat
+    let follow: (Double) -> Void
+    @State private var page = -1
+
+    private var pageSeconds: Double {
+        max(1, Double(viewportWidth * 0.8 / layout.pointsPerSecond))
+    }
+
+    var body: some View {
+        Color.clear
+            .onChange(of: transport.playhead) { _, playhead in
+                guard transport.isMoving else { return }
+                let current = Int(max(0, playhead) / pageSeconds)
+                if current != page {
+                    page = current
+                    follow(max(0, Double(current) * pageSeconds - 0.1 * pageSeconds))
+                }
+            }
+            .onChange(of: transport.isMoving) { _, moving in
+                if !moving { page = -1 }
+            }
     }
 }
 
