@@ -41,13 +41,13 @@ enum WindowSize: String, CaseIterable {
     }
 }
 
-/// Asks the host for another window size. A host may resize the window at
-/// once, or only use the new size the next time it opens the window.
+/// Asks the host for another window size. A host may resize its window at
+/// once, or keep it until the next time it opens. Tracer can't see which.
 @MainActor
 final class WindowSizer: ObservableObject {
     @Published private(set) var selected = WindowSize.saved
-    /// The host kept the window as it was, so it has to be reopened.
-    @Published private(set) var needsReopening = false
+    /// A size was chosen since the window opened, which a host may only follow on reopening.
+    @Published private(set) var hasChosen = false
 
     /// The host lets people resize the window itself, so Tracer needn't offer sizes.
     /// A host doesn't say so, but the window changes without Tracer asking.
@@ -56,36 +56,42 @@ final class WindowSizer: ObservableObject {
     private weak var controller: NSViewController?
     private var shownSize: NSSize?
     /// Until when changes may be the host still following a request, or opening the window.
-    private var settlesAt = Date.distantPast
-    private var check: Task<Void, Never>?
+    private var settlesAt = Date.distantFuture
 
     init(controller: NSViewController) {
         self.controller = controller
     }
 
     func select(_ size: WindowSize) {
-        guard let controller else { return }
         selected = size
         WindowSize.saved = size
-        needsReopening = false
+        hasChosen = true
         settlesAt = Date(timeIntervalSinceNow: 1)
-        controller.preferredContentSize = size.size
-        check?.cancel()
-        check = Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            let shown = controller.view.bounds.size
-            needsReopening = Self.differ(shown, size.size)
-        }
+        request(size.size)
     }
 
     /// Picks up a size chosen in another Tracer, and forgets the reminder to reopen.
     func windowWillOpen() {
         shownSize = nil
         settlesAt = Date(timeIntervalSinceNow: 1)
-        needsReopening = false
+        hasChosen = false
         selected = WindowSize.saved
-        controller?.preferredContentSize = selected.size
+        request(selected.size)
+    }
+
+    /// The host may size the view before showing it again, which isn't someone resizing it.
+    func windowWillClose() {
+        settlesAt = .distantFuture
+    }
+
+    /// In a plugin's own process the host only hears of a new size when the
+    /// window holding the view there changes. In the host's process that
+    /// window is the host's own, so it's left alone.
+    private func request(_ size: NSSize) {
+        controller?.preferredContentSize = size
+        if Bundle.main.bundlePath.hasSuffix(".appex") {
+            controller?.view.window?.setContentSize(size)
+        }
     }
 
     /// Notices when the host changed the window by itself.
@@ -142,8 +148,8 @@ private struct WindowSizeView: View {
                 }
                 .frame(width: 120)
             }
-            if sizer.needsReopening {
-                Text("Close Tracer's window and open it again to see the new size.")
+            if sizer.hasChosen {
+                Text("If the window looks cut off, close it and open it again.")
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             }
