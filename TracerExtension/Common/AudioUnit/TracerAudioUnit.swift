@@ -84,7 +84,7 @@ public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
         // Shows in the log which hosts size plugin windows themselves.
         Self.log.debug("host offers view sizes \(available.map { "\(Int($0.width))x\(Int($0.height))" }.joined(separator: " "), privacy: .public)")
         return IndexSet(available.indices.filter {
-            available[$0].width >= WindowSize.minimum.width && available[$0].height >= WindowSize.minimum.height
+            available[$0].width >= WindowSizer.minimum.width && available[$0].height >= WindowSizer.minimum.height
         })
     }
 

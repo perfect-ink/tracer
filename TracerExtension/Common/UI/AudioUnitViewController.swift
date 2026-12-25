@@ -20,7 +20,7 @@ public class AudioUnitViewController: AUViewController, AUAudioUnitFactory {
     public override func viewDidLoad() {
         super.viewDidLoad()
         // Hosts may resize from here.
-        preferredContentSize = WindowSize.saved.size
+        preferredContentSize = windowSizer.size
 
         // Accessing the `audioUnit` parameter prompts the AU to be created via createAudioUnit(with:)
         guard let audioUnit = self.audioUnit else {

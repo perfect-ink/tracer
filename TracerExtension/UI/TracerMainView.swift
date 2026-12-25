@@ -30,7 +30,8 @@ struct TracerMainView: View {
             LiveView(parameterTree: parameterTree, rawParameterTree: rawParameterTree, editor: editor,
                      editorMode: editorMode)
         }
-        .frame(minWidth: WindowSize.minimum.width, minHeight: WindowSize.minimum.height)
+        .frame(minWidth: WindowSizer.minimum.width, minHeight: WindowSizer.minimum.height)
+        .overlay(alignment: .bottomTrailing) { ResizeCorner(sizer: windowSizer) }
         .background(Color.voltaCanvas)
         .voltaControls()
         .tint(accent)
@@ -84,11 +85,10 @@ struct TracerMainView: View {
             toolbarContent(compact: false)
             toolbarContent(compact: true)
         }
-        .windowSizePopover(windowSizer)
     }
 
     private func toolbarContent(compact: Bool) -> some View {
-        HStack(spacing: compact ? 6 : 8) {
+        HStack(spacing: 8) {
             LiveToggle(mode: parameterTree.global.mode, editorMode: editorMode)
                 .fixedSize()
             ModePicker(param: parameterTree.global.mode)
@@ -127,7 +127,6 @@ struct TracerMainView: View {
             toolbarDivider
             iconButton("minus.magnifyingglass", help: "Zoom out") { pointsPerSecond = max(20, pointsPerSecond / 1.5) }
             iconButton("plus.magnifyingglass", help: "Zoom in") { pointsPerSecond = min(1200, pointsPerSecond * 1.5) }
-            WindowSizeButton(sizer: windowSizer) { ToolbarIcon(symbol: "macwindow") }
             toolbarDivider
             // The spinner sits on the import button, so the toolbar doesn't shift while importing.
             iconButton("square.and.arrow.down", help: "Import Audio: trace the notes of a vocal that's already recorded") {
