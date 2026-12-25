@@ -977,6 +977,55 @@ void testImportOptions() {
     check(noteEvents(tracer, TraceEvent::NoteStart).empty(), "a gate above the vocal's level traces nothing");
 }
 
+// Min Length, Note Split and Join Gaps: how what was sung is cut into notes.
+void testNoteDetectionParameters() {
+    struct Sung { double start, end, pitch; };
+    const auto trace = [](const std::vector<Sung>& sung, const TraceOptions& options) {
+        std::vector<float> samples((size_t)((sung.back().end + 0.2) * kRate), 0.0f);
+        double phase = 0.0;
+        for (const Sung& note : sung) {
+            for (auto i = (size_t)(note.start * kRate); i < (size_t)(note.end * kRate); ++i) {
+                phase += 2.0 * M_PI * midiToHz(note.pitch) / kRate;
+                samples[i] = (float)(0.3 * std::sin(phase) + 0.2 * std::sin(2.0 * phase));
+            }
+        }
+        OfflineTracer tracer;
+        tracer.trace(samples.data(), (int64_t)samples.size(), kRate, 0, options);
+        std::vector<TraceEvent> events;
+        for (int32_t i = 0; i < tracer.eventCount(); ++i) {
+            events.push_back(tracer.eventAt(i));
+        }
+        return synthvocal::notesIn(events);
+    };
+
+    // A3, then a quick step up to B3 and back, with no gap.
+    const std::vector<Sung> quick = {{0.2, 0.7, 57.0}, {0.7, 0.78, 59.0}, {0.78, 1.3, 57.0}};
+    TraceOptions options;
+    options.noteSplit = 1.0;
+    check(trace(quick, options).size() == 3, "Note Split all the way up keeps a quick step as its own note");
+    options.noteSplit = 0.0;
+    check(trace(quick, options).size() == 1, "and all the way down leaves it in the note around it");
+
+    // The same note twice, 80 ms apart, then another pitch 80 ms later.
+    const std::vector<Sung> gaps = {{0.2, 0.6, 57.0}, {0.68, 1.1, 57.0}, {1.18, 1.6, 60.0}};
+    options = TraceOptions{};
+    check(trace(gaps, options).size() == 3, "with Join Gaps off, a repeated note is two notes");
+    options.joinGapSeconds = 0.15;
+    const auto joined = trace(gaps, options);
+    check(joined.size() == 2 && near(joined[0].start, 0.2, 0.03) && near(joined[0].end, 1.1, 0.03)
+          && std::lround(joined[1].pitch) == 60, "Join Gaps makes it one, and leaves the next pitch alone");
+    options.joinGapSeconds = 0.03;
+    check(trace(gaps, options).size() == 3, "a gap longer than Join Gaps stays");
+
+    // Two 60 ms bits of one note, too short on their own for a 100 ms Min Length.
+    const std::vector<Sung> bits = {{0.2, 0.27, 57.0}, {0.32, 0.39, 57.0}, {0.8, 1.3, 60.0}};
+    options = TraceOptions{};
+    options.minimumNoteSeconds = 0.1;
+    check(trace(bits, options).size() == 1, "Min Length drops notes shorter than it");
+    options.joinGapSeconds = 0.1;
+    check(trace(bits, options).size() == 2, "and counts a joined note's whole length");
+}
+
 }  // namespace
 
 void testNoteDetectionInput() {
@@ -1049,6 +1098,7 @@ int main() {
     testOfflineTracer();
     testNoteRecognition();
     testImportOptions();
+    testNoteDetectionParameters();
     testTakeContinuity();
     testMatchKeys();
     testNoteDetectionInput();

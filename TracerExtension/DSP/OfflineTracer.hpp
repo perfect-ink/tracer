@@ -22,6 +22,8 @@ struct TraceOptions {
     int lowestNote = 0;          // pitches outside this MIDI range count as unvoiced
     int highestNote = 127;
     double minimumNoteSeconds = 0.0;  // shorter notes are dropped
+    double noteSplit = 0.5;      // see pitchtrack::Options
+    double joinGapSeconds = 0.0;
 };
 
 /*
@@ -66,6 +68,8 @@ public:
         trackOptions.sensitivity = options.sensitivity;
         trackOptions.lowestNote = options.lowestNote;
         trackOptions.highestNote = options.highestNote;
+        trackOptions.noteSplit = options.noteSplit;
+        trackOptions.joinGapSeconds = options.joinGapSeconds;
         pitchtrack::Tracker tracker;
         tracker.analyze(filtered.data(), count, sampleRate, hop, trackOptions);
         mCurve = tracker.pitch();

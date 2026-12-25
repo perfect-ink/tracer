@@ -17,8 +17,11 @@
  imported file, or a take once recording stops). It can look at the whole
  take, so it does what a live hop-by-hop tracker can't:
 
- 1. Several guesses per hop. YIN keeps every dip in its difference function
-    (the true period, its double, half of it), and a Viterbi search picks
+ 1. Several guesses per hop, from more than one listen. The take is analyzed
+    with a short window, which follows quick notes, and a long one, which
+    hears through noise. YIN keeps every dip in its difference function (the
+    true period, its double, half of it), a pitch both windows hear counts
+    for more than one only one of them does, and a Viterbi search picks
     the cheapest line through them. A jump costs more the further it goes,
     so a few hops a stray octave away can't win. This is the idea behind
     pYIN, without its probability tables.
@@ -31,14 +34,14 @@
  4. Unpitched sound stays unvoiced: quiet hops, weakly periodic hops (by the
     Sensitivity setting) and noisy hops with many zero crossings, such as
     breaths and "s", all cost more as pitched.
-5. Vibrato, scoops and falls don't make extra notes. A second cheapest-path
+ 5. Vibrato, scoops and falls don't make extra notes. A second cheapest-path
     search cuts the pitch line into held notes and the slides between them
     (splitOnPitch). A fragment under 90 ms joins its neighbour, and so do
     two pieces less than half a semitone apart. A note's pitch is the median
     while it's held, so the slides around it don't pull it.
 
  Analysis runs at about 22-24 kHz (the input is low-passed and decimated),
- so a 1024-sample window reaches down to 55 Hz at the same cost as before.
+ so a 1024-sample window reaches down to 55 Hz.
 
  Allocates; main or background thread only, never the render thread.
  */
@@ -49,6 +52,8 @@ struct Options {
     float sensitivity = 0.5f;  // YIN confidence needed to count as pitched
     int lowestNote = 0;        // outside this MIDI range counts as unvoiced
     int highestNote = 127;
+    double noteSplit = 0.5;    // 0...1: how readily a change of pitch starts a new note
+    double joinGapSeconds = 0.0;  // notes at one pitch this close together are one note; 0 = off
 };
 
 struct Note {
@@ -61,6 +66,9 @@ struct Note {
 class Tracker {
 public:
     static constexpr int kWindow = 1024;
+    static constexpr int kShortWindow = 640;
+    static constexpr int kLevelWindow = 320;
+    static constexpr double kUnheardDip = 0.7;    // how bad a pitch looks to a window that doesn't hear it
     static constexpr int kMaxCandidates = 5;
     static constexpr double kVoicingSwitchCost = 0.6;
     static constexpr double kUnvoicedCost = 1.0;
@@ -77,6 +85,7 @@ public:
     static constexpr double kSlideSpeed = 3.5;    // semitones per second that count as moving
     static constexpr double kNewNoteCost = 5.0;
     static constexpr double kShortestNote = 0.09; // seconds
+    static constexpr double kJoinedPitch = 0.75;  // closer than this, in semitones, Join Gaps calls one pitch
     static constexpr double kNoisyCrossings = 0.3;  // zero crossings per sample at the analysis rate
     static constexpr double kClearlyPitched = 0.15; // a dip this deep is a voice, however bright the vowel
 
@@ -86,6 +95,7 @@ public:
      */
     void analyze(const float* samples, int64_t count, double sampleRate, int hop, const Options& options) {
         mHopSeconds = (double)hop / sampleRate;
+        setNoteOptions(options);
         const int64_t slots = std::max<int64_t>(0, (count + hop - 1) / hop);
         mPitch.assign((size_t)slots, 0.0f);
         mLevelDb.assign((size_t)slots, -120.0f);
@@ -100,8 +110,11 @@ public:
         const double rate = sampleRate / factor;
         const std::vector<float> decimated = decimate(samples, count, sampleRate, factor);
 
-        YinPitchDetector detector;
-        detector.prepare(rate, kWindow);
+        YinPitchDetector longListen, shortListen;
+        longListen.prepare(rate, kWindow);
+        shortListen.prepare(rate, kShortWindow);
+        // Half the short window holds one period of this; lower pitches only the long one can hear.
+        const double lowestShort = 1.1 * rate / (kShortWindow / 2);
         std::vector<Hop> hops((size_t)slots);
         std::vector<float> window((size_t)kWindow);
         const double ceiling = std::max(0.05, 1.0 - (double)options.sensitivity);
@@ -112,22 +125,25 @@ public:
                 window[(size_t)i] = index >= 0 && index < (int64_t)decimated.size() ? decimated[(size_t)index] : 0.0f;
             }
             Hop& h = hops[(size_t)s];
-            // Level and zero crossings over the middle half: about 21 ms.
-            const float* middle = window.data() + kWindow / 4;
+            // Level and zero crossings over the middle 13 ms.
+            const float* middle = window.data() + (kWindow - kLevelWindow) / 2;
             double sumSquares = 0.0;
             int crossings = 0;
-            for (int i = 0; i < kWindow / 2; ++i) {
+            for (int i = 0; i < kLevelWindow; ++i) {
                 sumSquares += (double)middle[i] * middle[i];
                 if (i > 0 && (middle[i] >= 0.0f) != (middle[i - 1] >= 0.0f)) {
                     ++crossings;
                 }
             }
-            h.levelDb = amplitudeToDecibels((float)std::sqrt(sumSquares / (kWindow / 2)));
-            h.noisy = (double)crossings / (kWindow / 2) > kNoisyCrossings;
+            h.levelDb = amplitudeToDecibels((float)std::sqrt(sumSquares / (kLevelWindow)));
+            h.noisy = (double)crossings / (kLevelWindow) > kNoisyCrossings;
             mLevelDb[(size_t)s] = h.levelDb;
 
             PitchCandidate found[16];
-            const int n = detector.candidates(window.data(), found, 16);
+            int n = shortListen.candidates(window.data() + (kWindow - kShortWindow) / 2, found, 16);
+            PitchCandidate alsoFound[16];
+            const int others = longListen.candidates(window.data(), alsoFound, 16);
+            n = combine(found, n, alsoFound, others, 16, lowestShort);
             // Keep the most periodic few, then put them back in period order.
             // A multiple of the period dips as deep as the period itself, so
             // among equals the shorter period wins.
@@ -174,6 +190,20 @@ public:
         foldShortOctaves();
     }
 
+    /*
+     How the tracked pitch is cut into notes. `notes()` can be asked again
+     after changing these, without analyzing the audio again.
+     */
+    void setNoteOptions(const Options& options) {
+        // -1...1, with the tuned constants in the middle. Each end is four
+        // times harder or easier for a new note to start.
+        const double split = 2.0 * std::clamp(options.noteSplit, 0.0, 1.0) - 1.0;
+        mNewNoteCost = kNewNoteCost * std::pow(4.0, -split);
+        mShortestNote = kShortestNote * std::pow(2.0, -split);
+        mSameNote = kSameNote * std::pow(split < 0.0 ? 3.0 : 1.5, -split);
+        mJoinGapSeconds = options.joinGapSeconds;
+    }
+
     // One value per slot: fractional MIDI note, 0 where unvoiced.
     const std::vector<float>& pitch() const { return mPitch; }
     const std::vector<float>& levelDb() const { return mLevelDb; }
@@ -196,6 +226,9 @@ public:
                 splitOnPitch(from, to, result);
             }
             s = end + 1;
+        }
+        if (mJoinGapSeconds > 0.0) {
+            joinGaps(result);
         }
         return result;
     }
@@ -240,6 +273,47 @@ private:
                 moved = true;
             }
         }
+    }
+
+    /*
+     Joins two windows' guesses into `found`, shortest period first, and
+     returns how many there are. A pitch both heard gets the average of the
+     two; one that only one heard counts against the other's silence, unless
+     it's below `lowestShort`, too low for the short window.
+     */
+    static int combine(PitchCandidate* found, int count, const PitchCandidate* others, int otherCount, int capacity,
+                       double lowestShort) {
+        std::array<bool, 16> heardTwice{};
+        const int first = count;
+        for (int i = 0; i < otherCount; ++i) {
+            const double pitch = frequencyToMidiNoteFloat(others[i].frequencyHz);
+            int nearest = -1;
+            double distance = 0.7;  // semitones
+            for (int k = 0; k < first; ++k) {
+                const double away = std::fabs(frequencyToMidiNoteFloat(found[k].frequencyHz) - pitch);
+                if (!heardTwice[(size_t)k] && away < distance) {
+                    nearest = k;
+                    distance = away;
+                }
+            }
+            if (nearest >= 0) {
+                PitchCandidate& both = found[nearest];
+                both.frequencyHz = std::sqrt(both.frequencyHz * others[i].frequencyHz);
+                both.dip = (both.dip + others[i].dip) / 2.0;
+                heardTwice[(size_t)nearest] = true;
+            } else if (count < capacity) {
+                found[count++] = others[i];
+            }
+        }
+        for (int k = 0; k < count; ++k) {
+            if (!heardTwice[(size_t)k] && found[k].frequencyHz >= lowestShort) {
+                found[k].dip = (found[k].dip + std::max(kUnheardDip, found[k].dip)) / 2.0;
+            }
+        }
+        std::sort(found, found + count, [](const PitchCandidate& a, const PitchCandidate& b) {
+            return a.frequencyHz > b.frequencyHz;
+        });
+        return count;
     }
 
     static std::vector<float> decimate(const float* samples, int64_t count, double sampleRate, int factor) {
@@ -346,6 +420,27 @@ private:
         }
     }
 
+    // A note that starts within the gap after one at the same pitch carries it on.
+    void joinGaps(std::vector<Note>& notes) const {
+        std::vector<Note> joined;
+        for (const Note& note : notes) {
+            if (!joined.empty()) {
+                Note& last = joined.back();
+                const double gap = (double)(note.firstSlot - last.lastSlot - 1) * mHopSeconds;
+                if (gap <= mJoinGapSeconds && std::fabs(note.pitch - last.pitch) < kJoinedPitch) {
+                    const auto before = (double)(last.lastSlot - last.firstSlot + 1);
+                    const auto added = (double)(note.lastSlot - note.firstSlot + 1);
+                    last.pitch = (last.pitch * before + note.pitch * added) / (before + added);
+                    last.lastSlot = note.lastSlot;
+                    last.levelDb = std::max(last.levelDb, note.levelDb);
+                    continue;
+                }
+            }
+            joined.push_back(note);
+        }
+        notes = std::move(joined);
+    }
+
     int64_t slotsFor(double seconds) const { return std::max<int64_t>(1, std::llround(seconds / mHopSeconds)); }
 
     // Splits a voiced run where the level dips 6 dB or more below the
@@ -419,19 +514,19 @@ private:
             for (size_t j = 0; j < levels; ++j) {
                 double cost = total[j];
                 came[j] = (int32_t)j;
-                if (total[best] + kNewNoteCost < cost) {
-                    cost = total[best] + kNewNoteCost;
+                if (total[best] + mNewNoteCost < cost) {
+                    cost = total[best] + mNewNoteCost;
                     came[j] = (int32_t)best;
                 }
-                if (total[sliding] + kNewNoteCost / 2.0 < cost) {
-                    cost = total[sliding] + kNewNoteCost / 2.0;
+                if (total[sliding] + mNewNoteCost / 2.0 < cost) {
+                    cost = total[sliding] + mNewNoteCost / 2.0;
                     came[j] = (int32_t)sliding;
                 }
                 next[j] = cost + holdCost(i, j);
             }
-            const bool held = total[best] + kNewNoteCost / 2.0 < total[sliding];
+            const bool held = total[best] + mNewNoteCost / 2.0 < total[sliding];
             came[sliding] = (int32_t)(held ? best : sliding);
-            next[sliding] = (held ? total[best] + kNewNoteCost / 2.0 : total[sliding]) + slideCost(i);
+            next[sliding] = (held ? total[best] + mNewNoteCost / 2.0 : total[sliding]) + slideCost(i);
             std::swap(total, next);
         }
 
@@ -490,7 +585,7 @@ private:
         };
         const auto length = [&](size_t i) { return parts[i].last - parts[i].first + 1; };
         for (size_t i = 0; parts.size() > 1 && i < parts.size();) {
-            if (length(i) >= slotsFor(kShortestNote)) {
+            if (length(i) >= slotsFor(mShortestNote)) {
                 ++i;
                 continue;
             }
@@ -501,7 +596,7 @@ private:
             i = 0;
         }
         for (size_t i = 0; i + 1 < parts.size();) {
-            if (std::fabs(median(parts[i].pitches) - median(parts[i + 1].pitches)) < kSameNote) {
+            if (std::fabs(median(parts[i].pitches) - median(parts[i + 1].pitches)) < mSameNote) {
                 join(i);
                 i = 0;
             } else {
@@ -523,6 +618,10 @@ private:
     }
 
     double mHopSeconds = 0.0;
+    double mNewNoteCost = kNewNoteCost;
+    double mShortestNote = kShortestNote;
+    double mSameNote = kSameNote;
+    double mJoinGapSeconds = 0.0;
     std::vector<float> mPitch;
     std::vector<float> mLevelDb;
 };
