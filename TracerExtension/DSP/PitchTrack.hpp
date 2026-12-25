@@ -31,11 +31,11 @@
  4. Unpitched sound stays unvoiced: quiet hops, weakly periodic hops (by the
     Sensitivity setting) and noisy hops with many zero crossings, such as
     breaths and "s", all cost more as pitched.
- 5. Vibrato and scoops don't make extra notes. A note changes only when the
-    pitch, averaged over about one vibrato cycle, stays more than 0.65
-    semitones from it for 40 ms. A fragment under 90 ms joins its
-    neighbour, and so do two pieces less than half a semitone apart. A note's pitch is the median of its middle half, so the
-    scoop in and the fall-off don't pull it.
+5. Vibrato, scoops and falls don't make extra notes. A second cheapest-path
+    search cuts the pitch line into held notes and the slides between them
+    (splitOnPitch). A fragment under 90 ms joins its neighbour, and so do
+    two pieces less than half a semitone apart. A note's pitch is the median
+    while it's held, so the slides around it don't pull it.
 
  Analysis runs at about 22-24 kHz (the input is low-passed and decimated),
  so a 1024-sample window reaches down to 55 Hz at the same cost as before.
@@ -54,7 +54,7 @@ struct Options {
 struct Note {
     int64_t firstSlot;  // hop slots, inclusive
     int64_t lastSlot;
-    double pitch;       // median sung pitch of the middle half, fractional MIDI
+    double pitch;       // median sung pitch while held, fractional MIDI
     float levelDb;      // loudest hop
 };
 
@@ -67,7 +67,18 @@ public:
     static constexpr double kOutOfRangeCost = 3.0;
     static constexpr double kRangeMargin = 7.0;   // semitones past the singer's 10th/90th percentile
     static constexpr double kSameNote = 0.5;      // neighbours closer than this, in semitones, are one note
+    // Finding held notes; costs are per second. See splitOnPitch().
+    static constexpr double kLevelStep = 0.25;    // how finely held pitches are tried, in semitones
+    static constexpr double kFreeWobble = 0.3;    // semitones from the note that cost nothing
+    static constexpr double kFarthest = 1.5;      // further away than this costs no more
+    static constexpr double kHoldCost = 150.0;    // per semitone away
+    static constexpr double kSlideCost = 20.0;
+    static constexpr double kStillCost = 230.0;   // sliding while the pitch stays put
+    static constexpr double kSlideSpeed = 3.5;    // semitones per second that count as moving
+    static constexpr double kNewNoteCost = 7.0;
+    static constexpr double kShortestNote = 0.09; // seconds
     static constexpr double kNoisyCrossings = 0.3;  // zero crossings per sample at the analysis rate
+    static constexpr double kClearlyPitched = 0.15; // a dip this deep is a voice, however bright the vowel
 
     /*
      Tracks `count` samples at `sampleRate`, one slot per `hop` samples. Slot
@@ -137,7 +148,7 @@ public:
                 if (h.levelDb < options.gateThresholdDb) {
                     cost += 5.0;
                 }
-                if (h.noisy) {
+                if (h.noisy && found[i].dip > kClearlyPitched) {
                     cost += 1.5;
                 }
                 h.pitch[(size_t)h.count] = pitch;
@@ -327,110 +338,150 @@ private:
         return parts;
     }
 
-    // Splits a run where the pitch settles on another note, and adds the notes.
+    /*
+     Cuts a run into held notes and the slides between them, and adds the
+     notes. Every hop is either held, on some pitch, or sliding. Holding
+     costs more the further the voice is from that pitch (a little wobble is
+     free), sliding is cheap while the pitch really moves and dear while it
+     stays put, and starting a new note costs a fixed amount; the cheapest reading of the whole run wins. So a
+     scoop or a fall is a slide, not a string of short notes, while a quick
+     note that is held at all still counts.
+
+     A slide belongs to the note it leads into or, at the end of a run, the
+     one it falls from. Between two notes it's shared where the pitch is half way.
+     */
     void splitOnPitch(int64_t first, int64_t last, std::vector<Note>& out) const {
-        // Pitch averaged over about one vibrato cycle (±64 ms).
-        const int64_t half = slotsFor(0.064);
-        std::vector<double> slow((size_t)(last - first + 1));
-        double sum = 0.0;
-        int64_t low = first, high = first - 1;
-        for (int64_t s = first; s <= last; ++s) {
-            while (high < std::min(last, s + half)) sum += mPitch[(size_t)++high];
-            while (low < s - half) sum -= mPitch[(size_t)low++];
-            slow[(size_t)(s - first)] = sum / (double)(high - low + 1);
+        const auto count = (size_t)(last - first + 1);
+        if ((int64_t)count < slotsFor(0.05)) {
+            return;  // a blip
+        }
+        const auto [lowest, highest] = std::minmax_element(mPitch.begin() + first, mPitch.begin() + last + 1);
+        const double base = (double)*lowest;
+        const auto levels = (size_t)std::ceil(((double)*highest - base) / kLevelStep) + 1;
+        const size_t sliding = levels;  // the last state
+        // Costs are per second of singing, so the hop length doesn't matter.
+        const int64_t reach = slotsFor(0.02);
+        const auto slideCost = [&](size_t index) {
+            const int64_t before = std::max(first, first + (int64_t)index - reach);
+            const int64_t after = std::min(last, first + (int64_t)index + reach);
+            const double speed = std::fabs(mPitch[(size_t)after] - mPitch[(size_t)before]) /
+                (mHopSeconds * (double)(after - before));
+            return mHopSeconds * (speed >= kSlideSpeed ? kSlideCost : kStillCost);
+        };
+
+        std::vector<double> total(levels + 1), next(levels + 1);
+        std::vector<int32_t> from(count * (levels + 1));
+        const auto holdCost = [&](size_t index, size_t level) {
+            const double away = std::fabs((double)mPitch[(size_t)first + index] - (base + kLevelStep * (double)level));
+            return kHoldCost * mHopSeconds * std::min(kFarthest, std::max(0.0, away - kFreeWobble));
+        };
+        for (size_t j = 0; j < levels; ++j) {
+            total[j] = holdCost(0, j);
+        }
+        total[sliding] = slideCost(0);
+        for (size_t i = 1; i < count; ++i) {
+            const auto best = (size_t)(std::min_element(total.begin(), total.begin() + (long)levels) - total.begin());
+            int32_t* came = &from[i * (levels + 1)];
+            for (size_t j = 0; j < levels; ++j) {
+                double cost = total[j];
+                came[j] = (int32_t)j;
+                if (total[best] + kNewNoteCost < cost) {
+                    cost = total[best] + kNewNoteCost;
+                    came[j] = (int32_t)best;
+                }
+                if (total[sliding] + kNewNoteCost / 2.0 < cost) {
+                    cost = total[sliding] + kNewNoteCost / 2.0;
+                    came[j] = (int32_t)sliding;
+                }
+                next[j] = cost + holdCost(i, j);
+            }
+            const bool held = total[best] + kNewNoteCost / 2.0 < total[sliding];
+            came[sliding] = (int32_t)(held ? best : sliding);
+            next[sliding] = (held ? total[best] + kNewNoteCost / 2.0 : total[sliding]) + slideCost(i);
+            std::swap(total, next);
         }
 
-        const int64_t hold = slotsFor(0.04);
-        std::vector<int64_t> starts{first};
-        double current = std::round(slow[0]);
-        int64_t streak = 0;
-        for (int64_t s = first; s <= last; ++s) {
-            const double value = slow[(size_t)(s - first)];
-            if (std::fabs(value - current) <= 0.65) {
-                streak = 0;
-                continue;
-            }
-            if (++streak < hold) {
-                continue;
-            }
-            const double next = std::round(value);
-            // Put the boundary where the sung pitch crossed half way.
-            const int64_t settled = s - hold + 1;
-            const double midpoint = (current + next) / 2.0;
-            int64_t boundary = settled;
-            for (int64_t k = std::max(starts.back() + 1, settled - half); k <= settled; ++k) {
-                if ((mPitch[(size_t)k - 1] - midpoint) * (mPitch[(size_t)k] - midpoint) <= 0.0) {
-                    boundary = k;
-                }
-            }
-            if (boundary > starts.back()) {
-                starts.push_back(boundary);
-            }
-            current = next;
-            streak = 0;
-        }
-
-        // Fragments under 90 ms (a scoop, a slide) join a neighbour.
-        const int64_t shortest = slotsFor(0.09);
-        std::vector<std::pair<int64_t, int64_t>> parts;
-        for (size_t i = 0; i < starts.size(); ++i) {
-            parts.emplace_back(starts[i], i + 1 < starts.size() ? starts[i + 1] - 1 : last);
-        }
-        bool merged = true;
-        while (merged && parts.size() > 1) {
-            merged = false;
-            for (size_t i = 0; i < parts.size(); ++i) {
-                if (parts[i].second - parts[i].first + 1 >= shortest) {
-                    continue;
-                }
-                // Into the longer neighbour.
-                const bool hasLeft = i > 0, hasRight = i + 1 < parts.size();
-                const int64_t leftLength = hasLeft ? parts[i - 1].second - parts[i - 1].first : -1;
-                const int64_t rightLength = hasRight ? parts[i + 1].second - parts[i + 1].first : -1;
-                if (rightLength > leftLength) {
-                    parts[i + 1].first = parts[i].first;
+        // Read it back as held stretches: [first, last] and the level held.
+        struct Held {
+            int64_t first, last;
+            size_t level;
+        };
+        std::vector<Held> held;
+        auto state = (size_t)(std::min_element(total.begin(), total.end()) - total.begin());
+        for (size_t i = count; i-- > 0;) {
+            const int64_t slot = first + (int64_t)i;
+            if (state != sliding) {
+                if (!held.empty() && held.back().level == state && held.back().first == slot + 1) {
+                    held.back().first = slot;
                 } else {
-                    parts[i - 1].second = parts[i].second;
-                }
-                parts.erase(parts.begin() + (long)i);
-                merged = true;
-                break;
-            }
-        }
-
-        // A long note that drifts, or that a scoop made look lower than it is,
-        // can end up in two pieces at nearly the same pitch: one note.
-        while (parts.size() > 1) {
-            size_t closest = 0;
-            double smallest = kSameNote;
-            for (size_t i = 0; i + 1 < parts.size(); ++i) {
-                const double step = std::fabs(middleMedian(parts[i].first, parts[i].second) -
-                                              middleMedian(parts[i + 1].first, parts[i + 1].second));
-                if (step < smallest) {
-                    smallest = step;
-                    closest = i;
+                    held.push_back({slot, slot, state});
                 }
             }
-            if (smallest >= kSameNote) {
-                break;
-            }
-            parts[closest].second = parts[closest + 1].second;
-            parts.erase(parts.begin() + (long)closest + 1);
+            state = i > 0 ? (size_t)from[i * (levels + 1) + state] : state;
+        }
+        std::reverse(held.begin(), held.end());
+        if (held.empty()) {
+            held.push_back({first, last, 0});  // one long slide
         }
 
-        for (auto [from, to] : parts) {
-            if (to - from + 1 < slotsFor(0.05)) {
-                continue;  // a blip
+        struct Part {
+            int64_t first, last;
+            std::vector<float> pitches;  // while held
+        };
+        std::vector<Part> parts;
+        for (size_t i = 0; i < held.size(); ++i) {
+            Part part{first, last, {mPitch.begin() + held[i].first, mPitch.begin() + held[i].last + 1}};
+            if (i > 0) {
+                const double middle = (median(parts.back().pitches) + median(part.pitches)) / 2.0;
+                int64_t boundary = held[i].first;
+                for (int64_t k = held[i - 1].last + 1; k <= held[i].first; ++k) {
+                    if ((mPitch[(size_t)k - 1] - middle) * (mPitch[(size_t)k] - middle) <= 0.0) {
+                        boundary = k;
+                    }
+                }
+                parts.back().last = boundary - 1;
+                part.first = boundary;
             }
-            out.push_back(Note{from, to, middleMedian(from, to), loudest(from, to)});
+            parts.push_back(std::move(part));
+        }
+
+        // Fragments under 90 ms join their longer neighbour, and two pieces
+        // at nearly the same pitch are one note that drifts.
+        const auto join = [&](size_t left) {
+            Part& into = parts[left];
+            const Part& other = parts[left + 1];
+            into.last = other.last;
+            into.pitches.insert(into.pitches.end(), other.pitches.begin(), other.pitches.end());
+            parts.erase(parts.begin() + (long)left + 1);
+        };
+        const auto length = [&](size_t i) { return parts[i].last - parts[i].first + 1; };
+        for (size_t i = 0; parts.size() > 1 && i < parts.size();) {
+            if (length(i) >= slotsFor(kShortestNote)) {
+                ++i;
+                continue;
+            }
+            const bool left = i + 1 == parts.size() || (i > 0 && length(i - 1) >= length(i + 1));
+            // The neighbour keeps its own pitch.
+            parts[i].pitches.clear();
+            join(left ? i - 1 : i);
+            i = 0;
+        }
+        for (size_t i = 0; i + 1 < parts.size();) {
+            if (std::fabs(median(parts[i].pitches) - median(parts[i + 1].pitches)) < kSameNote) {
+                join(i);
+                i = 0;
+            } else {
+                ++i;
+            }
+        }
+        for (Part& part : parts) {
+            out.push_back(Note{part.first, part.last, median(part.pitches), loudest(part.first, part.last)});
         }
     }
 
-    double middleMedian(int64_t first, int64_t last) const {
-        const int64_t length = last - first + 1;
-        std::vector<float> middle(mPitch.begin() + first + length / 4, mPitch.begin() + last + 1 - length / 4);
-        std::nth_element(middle.begin(), middle.begin() + (long)middle.size() / 2, middle.end());
-        return middle[middle.size() / 2];
+    static double median(std::vector<float> values) {
+        std::nth_element(values.begin(), values.begin() + (long)values.size() / 2, values.end());
+        return values[values.size() / 2];
     }
 
     float loudest(int64_t first, int64_t last) const {
