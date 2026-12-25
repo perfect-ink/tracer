@@ -46,6 +46,9 @@ struct NoteDetectionView: View {
     @AppStorage("noteDetectionExpanded") private var expanded = true
     /// The group shown when there isn't room for both.
     @State private var shownGroup = KnobGroup.parameters
+    @State private var fitsBothGroups = false
+    /// What both groups need side by side.
+    private static let bothGroupsWidth: CGFloat = 780
     @Environment(\.voltaPalette) private var palette
 
     var body: some View {
@@ -74,7 +77,7 @@ struct NoteDetectionView: View {
                     .foregroundStyle(palette.secondary)
                     .textSelection(.enabled)
                 // Both groups side by side when they fit, otherwise one at a time.
-                ViewThatFits(in: .horizontal) {
+                if fitsBothGroups {
                     HStack(alignment: .top, spacing: 32) {
                         ForEach(KnobGroup.allCases, id: \.self) { group in
                             VStack(alignment: .leading, spacing: 8) {
@@ -85,6 +88,7 @@ struct NoteDetectionView: View {
                             }
                         }
                     }
+                } else {
                     VStack(alignment: .leading, spacing: 8) {
                         VoltaSegmentedControl("\(Self.title) settings",
                                               options: KnobGroup.allCases.map { VoltaOption($0.rawValue, value: $0) },
@@ -100,7 +104,7 @@ struct NoteDetectionView: View {
         }
         // The shared panel (faint fill and hairline border) sets it apart from
         // the controls that change the sound, open or collapsed.
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .switchesLayout($fitsBothGroups, atWidth: Self.bothGroupsWidth)
         .voltaPanel()
     }
 

@@ -16,6 +16,7 @@ struct TracerMainView: View {
     @State private var quantizing = false
     @State private var snappingToKey = false
     @State private var tool: PianoRollTool = .pointer
+    @State private var toolbarIsWide = false
     @State private var choosingAudio = false
     @State private var pendingImport: PendingImport?
     @State private var importing = false
@@ -81,11 +82,12 @@ struct TracerMainView: View {
      segmented ones shown as icons only, so nothing ever runs off the window.
      */
     private var toolbar: some View {
-        ViewThatFits(in: .horizontal) {
-            toolbarContent(compact: false)
-            toolbarContent(compact: true)
-        }
+        toolbarContent(compact: !toolbarIsWide)
+            .switchesLayout($toolbarIsWide, atWidth: Self.fullToolbarWidth)
     }
+
+    /// What the full toolbar needs, with room for "Capturing".
+    private static let fullToolbarWidth: CGFloat = 960
 
     private func toolbarContent(compact: Bool) -> some View {
         HStack(spacing: 8) {

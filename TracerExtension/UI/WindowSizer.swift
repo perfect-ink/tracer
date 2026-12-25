@@ -51,6 +51,12 @@ final class WindowSizer: ObservableObject {
         request()
     }
 
+    /// Starts from the size the window really has, which the host may have changed.
+    func startResizing() -> NSSize {
+        if let shown = controller?.view.bounds.size, Self.differ(shown, size) { size = shown }
+        return size
+    }
+
     /// Keeps the size for every project.
     func save() {
         UserDefaults.standard.set(size.width, forKey: Self.widthKey)
@@ -164,7 +170,7 @@ private struct ResizeCornerMouse: NSViewRepresentable {
                 start = nil
                 sizer.resetToStandard()
             } else {
-                start = (NSEvent.mouseLocation, sizer.size)
+                start = (NSEvent.mouseLocation, sizer.startResizing())
             }
         }
 
