@@ -84,6 +84,7 @@ struct TracerMainView: View {
             toolbarContent(compact: false)
             toolbarContent(compact: true)
         }
+        .windowSizePopover(windowSizer)
     }
 
     private func toolbarContent(compact: Bool) -> some View {

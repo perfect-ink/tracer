@@ -52,8 +52,7 @@ final class WindowSizer: ObservableObject {
     /// The host lets people resize the window itself, so Tracer needn't offer sizes.
     /// A host doesn't say so, but the window changes without Tracer asking.
     @Published private(set) var hostResizes = false
-    /// The popover is open. Kept here because a new size can swap the compact
-    /// toolbar for the full one, and the button's own state would go with it.
+    /// The popover is open.
     @Published var isChoosing = false
 
     private weak var controller: NSViewController?
@@ -122,8 +121,42 @@ struct WindowSizeButton<Label: View>: View {
                 .buttonStyle(.voltaHover)
                 .help("Window Size")
                 .accessibilityLabel("Window Size")
-                .popover(isPresented: $sizer.isChoosing, arrowEdge: .bottom) { WindowSizeView(sizer: sizer) }
+                .anchorPreference(key: WindowSizeButtonBounds.self, value: .bounds) { $0 }
         }
+    }
+}
+
+/// Where the toolbar's Window Size button is.
+private struct WindowSizeButtonBounds: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
+extension View {
+    /// Shows the Window Size popover under its button. It belongs to the whole
+    /// toolbar, because a new size can swap the compact toolbar for the full
+    /// one, which would close a popover that belongs to the button.
+    func windowSizePopover(_ sizer: WindowSizer) -> some View {
+        overlayPreferenceValue(WindowSizeButtonBounds.self) { bounds in
+            GeometryReader { toolbar in
+                WindowSizePopover(sizer: sizer, button: bounds.map { toolbar[$0] } ?? .zero)
+            }
+        }
+    }
+}
+
+private struct WindowSizePopover: View {
+    @ObservedObject var sizer: WindowSizer
+    let button: CGRect
+
+    var body: some View {
+        Color.clear
+            .frame(width: button.width, height: button.height)
+            .popover(isPresented: $sizer.isChoosing, arrowEdge: .bottom) { WindowSizeView(sizer: sizer) }
+            .offset(x: button.minX, y: button.minY)
+            .allowsHitTesting(false)
     }
 }
 
