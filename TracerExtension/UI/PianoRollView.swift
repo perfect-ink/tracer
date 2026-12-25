@@ -28,7 +28,6 @@ struct PianoRollView: View {
     /// Where the roll last scrolled itself to, so it can follow the playhead
     /// and show notes as they arrive.
     @State private var followPoint: CGPoint?
-    private static let followID = "follow"
     @FocusState private var focused: Bool
     @AppStorage(QuantizeSettings.divisionKey) private var quantizeDivision = QuantizeSettings.defaultDivision
 
@@ -56,28 +55,17 @@ struct PianoRollView: View {
 
     var body: some View {
         GeometryReader { viewport in
-            ScrollViewReader { proxy in
-                scrollView
-                    .onChange(of: followPoint) { _, point in
-                        guard point != nil else { return }
-                        // After the anchor has moved to its new place.
-                        DispatchQueue.main.async {
-                            withAnimation(VoltaDesign.animation) {
-                                proxy.scrollTo(Self.followID, anchor: .leading)
-                            }
-                        }
+            scrollView
+                .background {
+                    PlayheadFollower(transport: editor.transport, layout: layout,
+                                     viewportWidth: viewport.size.width) { seconds in
+                        // While capturing, the fit below takes over once a note arrives.
+                        if capturedSpan == nil { follow(seconds: seconds) }
                     }
-                    .background {
-                        PlayheadFollower(transport: editor.transport, layout: layout,
-                                         viewportWidth: viewport.size.width) { seconds in
-                            // While capturing, the fit below takes over once a note arrives.
-                            if capturedSpan == nil { follow(seconds: seconds) }
-                        }
-                    }
-                    .onChange(of: editor.liveRegion?.end) { _, _ in
-                        fitCapture(viewportWidth: viewport.size.width)
-                    }
-            }
+                }
+                .onChange(of: editor.liveRegion?.end) { _, _ in
+                    fitCapture(viewportWidth: viewport.size.width)
+                }
         }
         .onChange(of: editor.notes.isEmpty) { _, isEmpty in
             // Notes just arrived (an import, or a take): show the first ones.
@@ -138,15 +126,9 @@ struct PianoRollView: View {
                     }
                 }
                 PlayheadView(transport: editor.transport, layout: layout)
-                if let followPoint {
-                    Color.clear
-                        .frame(width: 1, height: 1)
-                        .position(followPoint)
-                        .id(Self.followID)
-                        .allowsHitTesting(false)
-                }
             }
             .frame(width: contentSize.width, height: contentSize.height)
+            .background { RollScroller(point: followPoint) }
             .contentShape(Rectangle())
             .gesture(dragGesture)
             .onTapGesture(count: 2, coordinateSpace: .local) { location in
@@ -407,6 +389,33 @@ struct PianoRollView: View {
             drawing = true
         }
         context.stroke(path, with: .color(palette.text.opacity(selected ? 0.9 : 0.6)), lineWidth: 1)
+    }
+}
+
+/*
+ Scrolls the roll so `point` is at the left edge, centred vertically, each
+ time it changes. It moves the enclosing NSScrollView itself, because
+ ScrollViewReader.scrollTo doesn't move a two-axis ScrollView sideways.
+ */
+private struct RollScroller: NSViewRepresentable {
+    let point: CGPoint?
+
+    final class Coordinator { var scrolledTo: CGPoint? }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard let point, context.coordinator.scrolledTo != point else { return }
+        context.coordinator.scrolledTo = point
+        // Once the roll has its new size, so the target isn't clamped to the old one.
+        DispatchQueue.main.async { [weak view] in
+            guard let scrollView = view?.enclosingScrollView else { return }
+            let clip = scrollView.contentView
+            let target = CGRect(origin: CGPoint(x: point.x, y: point.y - clip.bounds.height / 2), size: clip.bounds.size)
+            clip.scroll(to: clip.constrainBoundsRect(target).origin)
+            scrollView.reflectScrolledClipView(clip)
+        }
     }
 }
 

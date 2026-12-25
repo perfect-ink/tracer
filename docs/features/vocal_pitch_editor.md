@@ -51,6 +51,7 @@ Tracer records a vocal on the host timeline, traces its notes, and lets the pers
 
 ## History
 
+- Fixed 2026-12-24: the piano roll never scrolled sideways, so notes captured later than the first few seconds of the song were off screen and Capture looked empty. SwiftUI's `scrollTo` doesn't move a two-axis scroll view horizontally, so the roll now moves its `NSScrollView` itself (`RollScroller`). A log from Ableton Live showed Tracer was capturing notes there all along. The scrolling was checked in a test host on the Mac with takes starting at 0, 14 and 60 seconds; not yet confirmed in Live.
 - Changed 2026-12-24: while capturing, the piano roll fits the take, from its first note to the latest, instead of turning pages.
 - Fixed 2026-12-24: a take no longer breaks when the host's position is a few samples off from one buffer to the next (up to 10 ms; a bigger jump, such as a loop or seek, still starts a new take), and a host that says it's playing but repeats the last position is treated as moving on. Before, either could leave Capture with no notes. Found with a test host on the Mac; not yet confirmed in Ableton Live.
 - Changed 2026-12-24: the Record mode is now called Capture (its icon is a waveform), and messages say "capturing" instead of "recording", since the plugin captures the vocal and its notes rather than recording to a track. Only the wording changed; the parameter value and saved state are the same. The standalone app's Record button still records the mic.
