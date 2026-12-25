@@ -47,6 +47,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     @Published private(set) var isFindingNotes = false
     /// The host's tempo and time signature, for the bar lines.
     @Published private(set) var hostMeter = HostMeter()
+    /// Where the host's loop starts and ends, in seconds, or nil when it's off.
+    @Published private(set) var hostLoop: Range<Double>?
 
     let transport = TracerTransport()
 
@@ -195,7 +197,9 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         let moving = kernel.isTransportMoving()
         let recording = kernel.isRecording()
         let meter = hostMeter
-        Self.hostLog.debug("blocks=\(blocks) flags=\(flags) position=\(position) beat=\(beat) tempo=\(meter.tempo) meter=\(meter.top)/\(meter.bottom) barPhase=\(meter.phaseBeats) moving=\(moving) mode=\(mode) bypassed=\(bypassed) recording=\(recording) takes=\(takes) cycles=\(cycles) peak=\(peak) notes=\(self.notes.count)")
+        let loopStart = kernel.hostLoopStartBeats()
+        let loopEnd = kernel.hostLoopEndBeats()
+        Self.hostLog.debug("blocks=\(blocks) flags=\(flags) position=\(position) beat=\(beat) tempo=\(meter.tempo) meter=\(meter.top)/\(meter.bottom) barPhase=\(meter.phaseBeats) loop=\(loopStart)-\(loopEnd) moving=\(moving) mode=\(mode) bypassed=\(bypassed) recording=\(recording) takes=\(takes) cycles=\(cycles) peak=\(peak) notes=\(self.notes.count)")
     }
 
     /// Mirrors TraceEvent::Kind in EditModel.hpp.
@@ -1023,6 +1027,10 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         // Rounding in the host's position mustn't redraw the roll as it plays.
         if abs(meter.phaseBeats - hostMeter.phaseBeats) < 1.0e-6 { meter.phaseBeats = hostMeter.phaseBeats }
         if meter != hostMeter { hostMeter = meter }
+
+        let start = kernel.hostLoopStartBeats(), end = kernel.hostLoopEndBeats()
+        let loop = start < end ? meter.seconds(atBeat: start)..<meter.seconds(atBeat: end) : nil
+        if loop != hostLoop { hostLoop = loop }
     }
 
     func midiFileData() -> Data {

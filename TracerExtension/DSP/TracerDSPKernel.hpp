@@ -89,6 +89,10 @@ struct TracerEditorState {
     std::atomic<double> timeSignatureTop{4.0};
     std::atomic<int> timeSignatureBottom{4};
     std::atomic<double> barPhaseBeats{0.0};
+    // The host's loop in quarter-note beats; empty when it's off or the host
+    // doesn't say.
+    std::atomic<double> loopStartBeats{0.0};
+    std::atomic<double> loopEndBeats{0.0};
 
     // What the host told the last render cycle, for the editor's diagnostic
     // log (com.tracer.Tracer.TracerExtension, category "host").
@@ -409,6 +413,9 @@ public:
             mFreeRunTimeline += frameCount;
             mTransportMoving = true;
         }
+        const bool looping = haveTransport && (flags & AUHostTransportStateCycling) != 0;
+        mEditor->loopStartBeats.store(looping ? cycleStart : 0.0, std::memory_order_relaxed);
+        mEditor->loopEndBeats.store(looping ? cycleEnd : 0.0, std::memory_order_relaxed);
         auto& host = mEditor->host;
         host.blocks.store((mTransportStateBlock ? 1 : 0) | (mMusicalContextBlock ? 2 : 0), std::memory_order_relaxed);
         host.transportFlags.store(haveTransport ? (int32_t)flags : -1, std::memory_order_relaxed);
@@ -491,6 +498,8 @@ public:
     double hostTimeSignatureTop() const { return mEditor->timeSignatureTop.load(std::memory_order_relaxed); }
     int32_t hostTimeSignatureBottom() const { return mEditor->timeSignatureBottom.load(std::memory_order_relaxed); }
     double hostBarPhaseBeats() const { return mEditor->barPhaseBeats.load(std::memory_order_relaxed); }
+    double hostLoopStartBeats() const { return mEditor->loopStartBeats.load(std::memory_order_relaxed); }
+    double hostLoopEndBeats() const { return mEditor->loopEndBeats.load(std::memory_order_relaxed); }
     void setNextNoteId(uint32_t id) { mNoteTracer.setNextId(id); }
 
     // Call on a main-thread timer: allocates recording space ahead of the

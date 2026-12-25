@@ -202,7 +202,7 @@ struct PianoRollView: View {
                 }
             }
            } header: {
-            BarRuler(meter: editor.hostMeter, layout: layout, isScrubbing: $isScrubbing)
+            BarRuler(meter: editor.hostMeter, loop: editor.hostLoop, layout: layout, isScrubbing: $isScrubbing)
                 .frame(width: contentSize.width, height: BarRuler.height)
            }
           }
@@ -418,6 +418,12 @@ struct PianoRollView: View {
                              with: .color(palette.text.opacity(isBar ? 0.12 : 0.05)))
             }
             index += 1
+        }
+        if let loop = editor.hostLoop {
+            for edge in [loop.lowerBound, loop.upperBound] {
+                context.fill(Path(CGRect(x: layout.x(edge) - 0.5, y: 0, width: 1, height: size.height)),
+                             with: .color(accent.opacity(0.4)))
+            }
         }
     }
 
@@ -681,17 +687,20 @@ private struct PlayheadFollower: View {
 
 /*
  Bar numbers along the top of the roll, matching the host's: bar 1 starts
- where the host's bar 1 does, at its tempo and time signature. With Tracer's
+ where the host's bar 1 does, at its tempo and time signature. The host's loop
+ is tinted when it's on. With Tracer's
  script in Ableton Live, clicking or dragging along it moves Live's playhead.
  */
 private struct BarRuler: View {
     static let height: CGFloat = 16
     let meter: HostMeter
+    let loop: Range<Double>?
     let layout: PianoRollLayout
     @Binding var isScrubbing: Bool
     @ObservedObject private var live = LiveLink.shared
     @GestureState private var isPressed = false
     @State private var isHovering = false
+    @Environment(\.voltaAccent) private var accent
     @Environment(\.voltaPalette) private var palette
 
     private var scrub: some Gesture {
@@ -706,6 +715,11 @@ private struct BarRuler: View {
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(palette.canvas))
             if live.isConnected, isHovering || isPressed {
                 context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(palette.text.opacity(0.08)))
+            }
+            if let loop {
+                let start = layout.x(loop.lowerBound), end = layout.x(loop.upperBound)
+                context.fill(Path(CGRect(x: start, y: 0, width: end - start, height: size.height)),
+                             with: .color(accent.opacity(0.25)))
             }
             let barWidth = CGFloat(meter.barSeconds) * layout.pointsPerSecond
             var every = 1
