@@ -75,7 +75,7 @@ public:
     static constexpr double kSlideCost = 20.0;
     static constexpr double kStillCost = 230.0;   // sliding while the pitch stays put
     static constexpr double kSlideSpeed = 3.5;    // semitones per second that count as moving
-    static constexpr double kNewNoteCost = 7.0;
+    static constexpr double kNewNoteCost = 5.0;
     static constexpr double kShortestNote = 0.09; // seconds
     static constexpr double kNoisyCrossings = 0.3;  // zero crossings per sample at the analysis rate
     static constexpr double kClearlyPitched = 0.15; // a dip this deep is a voice, however bright the vowel
@@ -171,6 +171,7 @@ public:
             const double high = voiced[voiced.size() * 9 / 10] + kRangeMargin;
             viterbi(hops, low, high);
         }
+        foldShortOctaves();
     }
 
     // One value per slot: fractional MIDI note, 0 where unvoiced.
@@ -207,6 +208,39 @@ private:
         float levelDb = -120.0f;
         bool noisy = false;
     };
+
+    /*
+     In a raspy voice every other cycle can match better than the next one, so
+     the line drops an octave for a moment with no gap in the sound. A stretch
+     under 150 ms that's an octave from a longer one it touches moves to its octave.
+     */
+    void foldShortOctaves() {
+        const auto isOctave = [&](size_t s) {  // a jump from slot s - 1 to s
+            return mPitch[s - 1] > 0.0f && mPitch[s] > 0.0f && std::fabs(std::fabs(mPitch[s] - mPitch[s - 1]) - 12.0f) < 0.7f;
+        };
+        for (bool moved = true; moved;) {
+            moved = false;
+            for (size_t s = 1; s < mPitch.size() && !moved; ++s) {
+                if (!isOctave(s)) {
+                    continue;
+                }
+                size_t from = s - 1, to = s;
+                while (from > 0 && mPitch[from - 1] > 0.0f && !isOctave(from)) --from;
+                while (to + 1 < mPitch.size() && mPitch[to + 1] > 0.0f && !isOctave(to + 1)) ++to;
+                const size_t before = s - from, after = to - s + 1;
+                if ((int64_t)std::min(before, after) >= slotsFor(0.15)) {
+                    continue;
+                }
+                const float up = mPitch[s] > mPitch[s - 1] ? 12.0f : -12.0f;
+                if (before < after) {
+                    for (size_t k = from; k < s; ++k) mPitch[k] += up;
+                } else {
+                    for (size_t k = s; k <= to; ++k) mPitch[k] -= up;
+                }
+                moved = true;
+            }
+        }
+    }
 
     static std::vector<float> decimate(const float* samples, int64_t count, double sampleRate, int factor) {
         if (factor == 1) {
