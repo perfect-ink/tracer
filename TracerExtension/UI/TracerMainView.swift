@@ -29,7 +29,7 @@ struct TracerMainView: View {
             LiveView(parameterTree: parameterTree, rawParameterTree: rawParameterTree, editor: editor,
                      editorMode: editorMode)
         }
-        .frame(minWidth: 720, minHeight: 460)
+        .frame(minWidth: 860, minHeight: 460)
         .background(Color.voltaCanvas)
         .voltaControls()
         .tint(accent)

@@ -42,7 +42,6 @@ Tracer records a vocal on the host timeline, traces its notes, and lets the pers
 
 ## Known limits
 
-- The controls need a window about 855 points wide; at the 720-point minimum the sides are cut off.
 - If play starts somewhere the playhead wasn't parked, up to about 35 ms can be missed at the start of a capture ("Some audio was missed").
 - The piano roll draws Drift and Vibrato on each note's curve, but not the Transition glide.
 - Per-note edits are document data, not AU parameters, so they aren't automatable (as in Melodyne).
@@ -60,7 +59,7 @@ Tracer records a vocal on the host timeline, traces its notes, and lets the pers
 ## History
 
 - Checked 2026-12-25 on a Mac in a test host, not yet in Live: Keep Notes, instant selection (about 6 ms after the button goes down), the piano keyboard, Character, Delete, Command-A and Command-Z. Tracer leaves the space bar for the host.
-- Fixed 2026-12-25: zooming out during a long capture jumped the roll to its top, and a capture that began where the playhead was parked put its first audio block in the wrong place.
+- Fixed 2026-12-25: zooming out during a long capture jumped the roll to its top, and a capture that began where the playhead was parked put its first audio block in the wrong place. The window's minimum width is now 860 points, because the controls were cut off below about 855.
 - Fixed 2026-12-25: rough, glitchy playback. Grains were cut around the strongest peak of each cycle, which on many vowels flips between two similar peaks. On a synthetic sung voice, up to 75 of 767 checked moments were rough with Pop; none are now (`testRendererSmoothness`). On a minute of a real vocal, measured rather than listened to, they went from 611 of 4,777 to 15. The same fix covers Live mode without Low Latency.
 - Changed 2026-12-25: the whole-take tracer finds held notes and slides together (`testSlidesArentNotes`, `testDriftingNoteStaysWhole`). On 60 random synthetic songs with deep scoops and falls, F1 went from 0.81 to 0.97; on 60 plainer ones it went from 0.98 to 1.00. Bright vowels are no longer dropped as noise, and short octave drops in a raspy voice are put right. On the same minute of real vocal, 195 notes became 157, mostly by joining slides to their notes.
 - Changed 2026-12-25: Play's knobs always show, and Character shows and remembers the preset in use.
