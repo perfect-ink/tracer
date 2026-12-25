@@ -44,7 +44,7 @@ Tracer records a vocal on the host timeline, traces its notes, and lets the pers
 
 - The piano roll draws Drift and Vibrato on each note's curve, but not the Transition glide.
 - Per-note edits are document data, not AU parameters, so they aren't automatable (as in Melodyne).
-- Undo and Redo work through Tracer's own toolbar and shortcuts while its window has focus; some hosts keep Command-Z for themselves.
+- Undo and Redo work through Tracer's own toolbar and shortcuts while its window has focus; some hosts keep Command-Z for themselves. In Ableton Live, Command-A and Delete were seen going to Live instead of Tracer after its window was reopened, so they act on Live's own selection; use the toolbar's trash and Undo buttons there.
 - Live tracing (the MIDI out while capturing, and the notes shown until the take ends) still splits wherever the detected semitone changes, so wide vibrato can show extra notes for a moment; the re-trace replaces them.
 - Notes shorter than 90 ms join a neighbour when traced from a whole take, so very fast runs can merge. The tracker is tuned and measured on synthetic phrases, not yet on real vocals.
 - When the host sample rate changes, recordings are converted to the new rate (keeping pitch and timing). The conversion goes through the saved 16-bit form, and a rate change clears the undo history.
@@ -56,7 +56,9 @@ Tracer records a vocal on the host timeline, traces its notes, and lets the pers
 
 ## History
 
-- Fixed 2026-12-24: closing Tracer's window in Live and opening it again left it blank until the plugin was reloaded. AppKit drops the plugin's view connection when a host detaches a view holding SwiftUI's focusable controls, so `AudioUnitViewController` now takes the SwiftUI view out as the window goes and puts it back as it returns. Checked in a test host on the Mac (detach, close and reopen three times); not yet confirmed in Live, and keyboard shortcuts after a reopen not yet checked.
+- Fixed 2026-12-24: capturing a loop and stopping partway through a pass left the notes after that point as the rough live ones, because the next pass had already replaced the start of the take when its whole-take trace was ready. The trace now replaces the part the new pass hasn't reached. Stray live pitch guesses more than 7 semitones from a note are no longer drawn as lines up and down the roll. Not yet confirmed in Live.
+- Checked in Live 2026-12-24 on a real vocal, an 18-bar loop in 4/8 at 140 BPM: the roll stayed steady over repeated passes and the bar numbers matched Live's.
+- Fixed 2026-12-24: closing Tracer's window in Live and opening it again left it blank until the plugin was reloaded. AppKit drops the plugin's view connection when a host detaches a view holding SwiftUI's focusable controls, so `AudioUnitViewController` now takes the SwiftUI view out as the window goes and puts it back as it returns. Confirmed in Live.
 - Implemented 2026-12-24: bar numbers from the host, a steadier roll while capturing, missed notes filled in during the take, and a panel around Note Detection. Compiled on a Mac; not yet confirmed in Live.
 - Implemented 2026-12-24: the Note Detection section (Low Cut, High Cut, the singer's range, Gate and Sensitivity, input level). Tested in `testNoteDetectionInput`; compiled on a Mac, not yet confirmed in Live.
 - Changed 2026-12-24: Character presets now include A Little, Ballad, Pop, A Lot and Hard Tune (Robot is now Hard Tune), and apply to captured notes in Play too.

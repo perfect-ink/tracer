@@ -410,7 +410,10 @@ struct PianoRollView: View {
         var drawing = false
         for (index, value) in curve.values.enumerated() {
             let source = curve.firstSeconds + Double(index) * curve.hopSeconds
-            guard value > 0, source >= note.sourceStart, source <= note.sourceEnd else {
+            // While capturing, the live tracer's curve can hold stray guesses far
+            // from the note; drawn, they'd be lines up and down the whole roll.
+            guard value > 0, abs(Double(value) - note.center) <= 7,
+                  source >= note.sourceStart, source <= note.sourceEnd else {
                 drawing = false
                 continue
             }

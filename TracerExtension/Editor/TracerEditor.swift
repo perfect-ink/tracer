@@ -292,29 +292,69 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         if added { needsPublish = true }
     }
 
+    /*
+     In a loop the next pass has already started over this take's beginning by
+     the time its trace is ready. That part belongs to the new pass, so only
+     the rest of the take is replaced; it stays if you stop partway through.
+     */
     @MainActor
     private func apply(_ take: AudioImport.Take, replacing liveNotes: [TracedNote]) {
         guard let audioUnit else { return }
-        let ids = Set(liveNotes.map(\.id))
-        guard notes.filter({ ids.contains($0.id) }) == liveNotes else { return }
+        // The new pass, plus what it records before the next poll.
+        let newPass = liveRegion.map { RecordedRegion(start: $0.start, end: $0.end + 0.25) }
+        func isKept(from start: Double, to end: Double) -> Bool {
+            guard let newPass else { return true }
+            return end <= newPass.start || start >= newPass.end
+        }
+        let replaced = liveNotes.filter { isKept(from: $0.sourceStart, to: $0.sourceEnd) }
+        let ids = Set(replaced.map(\.id))
+        guard notes.filter({ ids.contains($0.id) }) == replaced else { return }
         // If the whole-take tracer heard nothing the live one did, keep the live notes.
         guard take.events.contains(where: { EventKind(rawValue: $0.kind) == .noteStart }) else { return }
-        take.curve.withUnsafeBufferPointer { buffer in
-            audioUnit.kernel.loadCurve(take.firstHop, buffer.baseAddress, Int64(buffer.count))
-        }
+        loadCurve(of: take, into: audioUnit, where: isKept)
         notes.removeAll { ids.contains($0.id) }
         selection.subtract(ids)
         curveCache = [:]
-        // handle() files new notes under the take being recorded; keep that
-        // list as it is in case another take has started.
+        // handle() files new notes under the take being recorded; keep its
+        // lists as they are in case another take has started.
         let recording = segmentNotes
+        let open = openNotes
+        openNotes = [:]
+        var started: [UInt32: TraceEvent] = [:]
         for event in take.events {
-            let kind = EventKind(rawValue: event.kind)
-            if kind == .noteStart || kind == .noteEnd {
+            switch EventKind(rawValue: event.kind) {
+            case .noteStart:
+                started[event.id] = event
+            case .noteEnd:
+                guard let start = started.removeValue(forKey: event.id),
+                      isKept(from: start.time, to: event.time) else { continue }
+                handle(start)
                 handle(event)
+            default:
+                break
             }
         }
         segmentNotes = recording
+        openNotes = open
+    }
+
+    /// Loads the take's pitch curve, in runs of hops `isKept` allows.
+    private func loadCurve(of take: AudioImport.Take, into audioUnit: TracerAudioUnit,
+                           where isKept: (Double, Double) -> Bool) {
+        let hopSeconds = Double(audioUnit.kernel.hopSize()) / audioUnit.kernel.sampleRate()
+        take.curve.withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            var runStart: Int?
+            for index in 0...buffer.count {
+                let time = Double(take.firstHop + Int64(index)) * hopSeconds
+                if index < buffer.count && isKept(time, time + hopSeconds) {
+                    if runStart == nil { runStart = index }
+                } else if let first = runStart {
+                    audioUnit.kernel.loadCurve(take.firstHop + Int64(first), base + first, Int64(index - first))
+                    runStart = nil
+                }
+            }
+        }
     }
 
     /// Recording over audio replaces it, so notes sung there go.
