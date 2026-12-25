@@ -106,6 +106,7 @@ private struct KeyNameText: View {
                     .foregroundStyle(palette.secondary)
                     .textSelection(.enabled)
                     .lineLimit(1)
+                    .help(text)
             }
         }
         .onAppear { readMask() }

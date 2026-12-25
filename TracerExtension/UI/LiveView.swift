@@ -23,6 +23,8 @@ struct LiveView: View {
                     .help("For singing through on stage: 5 ms behind instead of 32. The first moment of each note comes out as sung")
                 Spacer()
             }
+            // As tall as the editor's toolbar, so the Live switch stays put.
+            .frame(minHeight: 28)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             PitchReadoutView(parameterTree: rawParameterTree, noteSize: 120, frequencySize: 16)
