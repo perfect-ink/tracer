@@ -92,25 +92,37 @@ struct PianoRollView: View {
     }
 
     /// While capturing, keeps everything from the first captured note to the
-    /// capture head in view: it starts at the first note and zooms out as the
-    /// take grows. Past the zoom limit, it keeps the capture head in view
-    /// instead, so the view never jumps back to the start of the take.
+    /// capture head in view: it starts at the first note and, when the take
+    /// outgrows the view, zooms out in one step with room to spare, so the
+    /// view changes rarely instead of creeping every frame. Past the zoom
+    /// limit it turns a page when the head nears the right edge, and it only
+    /// scrolls up or down when the notes leave the view.
     private func fitCapture(viewportWidth: CGFloat) {
         guard let span = capturedSpan, let head = editor.liveRegion?.end, viewportWidth > 0 else { return }
         let margin = 0.25
         let usable = viewportWidth - 24
-        let seconds = max(2, span.end - span.start) + margin * 2
-        let fitted = min(240, max(20, usable / CGFloat(seconds)))
         var scale = pointsPerSecond
-        if abs(fitted - scale) > scale * 0.02 {
-            scale = fitted
-            pointsPerSecond = fitted
+        let needed = max(2, span.end - span.start) + margin * 2
+        if Double(usable / scale) < needed {
+            // Out of room: zoom out so the take fills about two thirds of the view.
+            scale = max(20, usable / CGFloat(needed * 1.5))
+            if scale != pointsPerSecond { pointsPerSecond = scale }
         }
         let visible = Double(usable / scale)
-        let left = max(0, span.start - margin, head + margin - visible)
-        let point = CGPoint(x: max(0.5, CGFloat(left) * scale),
-                            y: layout.y(span.pitch) + PianoRollLayout.rowHeight / 2)
-        if followPoint.map({ abs($0.x - point.x) > 1 || abs($0.y - point.y) > PianoRollLayout.rowHeight * 2 }) ?? true {
+        var left = max(0, span.start - margin)
+        if head + margin > left + visible {
+            // At the zoom limit: page so the head lands a fifth of the way in.
+            let page = visible * 0.8
+            left += (((head + margin - left - visible) / page).rounded(.up)) * page
+        }
+        let x = max(0.5, CGFloat(left) * scale)
+        var y = followPoint?.y ?? layout.y(span.pitch) + PianoRollLayout.rowHeight / 2
+        let halfRows = 8 * PianoRollLayout.rowHeight
+        if abs(layout.y(span.pitch) - y) > halfRows {
+            y = layout.y(span.pitch) + PianoRollLayout.rowHeight / 2
+        }
+        let point = CGPoint(x: x, y: y)
+        if followPoint.map({ abs($0.x - point.x) > 1 || $0.y != point.y }) ?? true {
             followPoint = point
         }
     }

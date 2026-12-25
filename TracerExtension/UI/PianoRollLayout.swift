@@ -31,7 +31,8 @@ struct PianoRollLayout {
         CGRect(x: x(note.start), y: y(note.pitch), width: max(2, x(note.end) - x(note.start)), height: Self.rowHeight)
     }
 
-    func contentWidth(lastTime: Double) -> CGFloat { x(max(30, lastTime + 10)) }
+    /// Grows in 30-second steps, so the roll doesn't resize on every frame of a take.
+    func contentWidth(lastTime: Double) -> CGFloat { x(max(30, ((lastTime + 10) / 30).rounded(.up) * 30)) }
 
     enum Handle: Equatable {
         case body, startEdge, endEdge
