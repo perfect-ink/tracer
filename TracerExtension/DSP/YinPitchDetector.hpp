@@ -43,7 +43,7 @@ private:
 
     static constexpr double kAbsoluteThreshold = 0.10;
     static constexpr double kOctaveDepth = 0.5;    // how much shallower the longer period's dip must be
-    static constexpr double kOctaveMargin = 0.01;  // and by at least this
+    static constexpr double kOctaveMargin = 0.04;  // and by at least this
     static constexpr double kCandidateCeiling = 0.8;
     static constexpr double kMinFrequencyHz = 55.0;
     static constexpr double kMaxFrequencyHz = 1500.0;
