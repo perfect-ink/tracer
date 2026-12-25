@@ -6,6 +6,7 @@ DEBUG_APP := $(BUILD_DIR)/Debug/$(APP_NAME).app
 RELEASE_APP := $(BUILD_DIR)/Release/$(APP_NAME).app
 INSTALL_APP := /Applications/$(APP_NAME).app
 APPEX_NAME := TracerExtension.appex
+PLUGIN_DIRS := /Library/Audio/Plug-Ins $(HOME)/Library/Audio/Plug-Ins
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 .DEFAULT_GOAL := all
@@ -72,6 +73,16 @@ uninstall: close ## Quit and remove the app and its plugin, dev builds included
 		echo "Removing $$appex"; \
 		pluginkit -r "$$appex" >/dev/null 2>&1; \
 		rm -rf "$$appex"; \
+	done
+	@# Plug-in folders, for a copy put there by hand or by another build. The
+	@# bundle ID check leaves other makers' plug-ins of the same name alone.
+	@for dir in $(PLUGIN_DIRS); do \
+		for plugin in "$$dir"/*/$(APP_NAME).*; do \
+			id=$$(defaults read "$$plugin/Contents/Info" CFBundleIdentifier 2>/dev/null); \
+			case "$$id" in com.tracer.*) ;; *) continue ;; esac; \
+			echo "Removing $$plugin"; \
+			if [ -w "$${plugin%/*}" ]; then rm -rf "$$plugin"; else sudo rm -rf "$$plugin"; fi || exit 1; \
+		done; \
 	done
 
 reinstall: uninstall install ## Uninstall, then install

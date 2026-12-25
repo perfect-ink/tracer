@@ -9,7 +9,7 @@ Tracer is a macOS Audio Unit (AUv3) vocal pitch editor: it detects pitch and tur
 - `make build`: Release build into `build/Release`.
 - `make open` / `make close`: open the Debug app, or quit it.
 - `make install` / `make reinstall` / `make install-open`: install the Release app into `/Applications` (and open it).
-- `make uninstall`: quit the app, then unregister and delete it and its plugin, including the copies in `build/`.
+- `make uninstall`: quit the app, then unregister and delete it and its plugin, including the copies in `build/` and any Tracer bundle in the `Audio/Plug-Ins` folders (`sudo` asks for a password if needed).
 - `make help`: list every target.
 - `make clean`: remove `build/`.
 - `make rules` / `make rules-check`: sync or check the shared rules in `docs/rules/`.
