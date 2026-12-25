@@ -5,6 +5,8 @@ BUILD_DIR := build
 DEBUG_APP := $(BUILD_DIR)/Debug/$(APP_NAME).app
 RELEASE_APP := $(BUILD_DIR)/Release/$(APP_NAME).app
 INSTALL_APP := /Applications/$(APP_NAME).app
+APPEX_NAME := TracerExtension.appex
+LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 .DEFAULT_GOAL := all
 .PHONY: all setup generate dev build test clean open close install uninstall reinstall install-open help
@@ -55,8 +57,22 @@ install: build ## Release build, installed to /Applications
 	rm -rf $(INSTALL_APP)
 	cp -R $(RELEASE_APP) $(INSTALL_APP)
 
-uninstall: close ## Quit and remove the installed app
-	rm -rf $(INSTALL_APP)
+# macOS registers the plugin from any copy of the app, build/ included, so
+# every copy has to be unregistered and removed for hosts to stop listing it.
+uninstall: close ## Quit and remove the app and its plugin, dev builds included
+	@for app in "$(INSTALL_APP)" "$(CURDIR)/$(DEBUG_APP)" "$(CURDIR)/$(RELEASE_APP)"; do \
+		[ -d "$$app" ] || continue; \
+		echo "Removing $$app"; \
+		pluginkit -r "$$app/Contents/PlugIns/$(APPEX_NAME)"; \
+		$(LSREGISTER) -u "$$app"; \
+		rm -rf "$$app"; \
+	done
+	@for appex in "$(CURDIR)"/$(BUILD_DIR)/*/$(APPEX_NAME); do \
+		[ -d "$$appex" ] || continue; \
+		echo "Removing $$appex"; \
+		pluginkit -r "$$appex" >/dev/null 2>&1; \
+		rm -rf "$$appex"; \
+	done
 
 reinstall: uninstall install ## Uninstall, then install
 
