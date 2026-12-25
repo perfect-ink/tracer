@@ -265,6 +265,50 @@ void testRendererCorrection() {
     check(near(detectHz(corrected, 0.6), 220.0, 1.0), "full pitch-centre correction pulls it onto A3");
 }
 
+// How many cents a tone is from `hz`, by timing its cycles between two times.
+double centsOff(const std::vector<float>& signal, double hz, double from, double to) {
+    double first = 0.0, last = 0.0;
+    int cycles = -1;
+    for (size_t i = (size_t)(from * kRate); i < (size_t)(to * kRate); ++i) {
+        if (signal[i - 1] < 0.0f && signal[i] >= 0.0f) {
+            last = (double)i - signal[i] / (signal[i] - signal[i - 1]);
+            if (++cycles == 0) first = last;
+        }
+    }
+    return cycles > 0 ? 1200.0 * std::log2(cycles * kRate / (last - first) / hz) : 1200.0;
+}
+
+// Grains used to slip a fraction of a sample each, which put corrected notes
+// up to 14 cents out of tune.
+void testCorrectedTuning() {
+    double playback = 0.0, live = 0.0;
+    for (int note = 48; note <= 84; note += 3) {
+        auto audio = std::make_unique<TimelineAudio>();
+        recordTone(*audio, note + 0.3, 1.5);
+        auto edits = singleNote(0.1, 1.4, 0.1, 1.4, note, note + 0.3, 1.5);
+        edits->notes[0].centerAmount = 1.0f;
+        PsolaRenderer renderer;
+        renderer.prepare(kRate, 512);
+        playback = std::max(playback, std::fabs(centsOff(renderSpan(renderer, *audio, *edits, 1.5), midiToHz(note), 0.3, 1.2)));
+
+        std::vector<float> input((size_t)(1.5 * kRate)), output(input.size());
+        for (size_t i = 0; i < input.size(); ++i) input[i] = audio->sampleAt((int64_t)i);
+        LiveCorrector corrector;
+        corrector.prepare(kRate, 64, false);
+        LiveCorrector::Settings settings;
+        settings.retuneMs = 0.0;
+        settings.midiNote = note;
+        corrector.setSettings(settings);
+        for (size_t at = 0; at + 64 <= input.size(); at += 64) {
+            corrector.process(&input[at], &output[at], 64, false);
+        }
+        live = std::max(live, std::fabs(centsOff(output, midiToHz(note), 0.5, 1.4)));
+    }
+    std::printf("     furthest from the note: %.2f cents played back, %.2f live\n", playback, live);
+    check(playback < 1.0, "corrected notes play back in tune from C3 to C6");
+    check(live < 1.0, "and so does Live mode");
+}
+
 // How alike the two least alike neighbouring cycles are between two times: 1
 // is identical, and roughness brings it down.
 double leastAlikeCycles(const std::vector<float>& out, double note, double from, double to) {
@@ -1214,6 +1258,7 @@ int main() {
     testNoteDetectionInput();
     testRendererPitchShift();
     testRendererCorrection();
+    testCorrectedTuning();
     testRendererSmoothness();
     testLowLatencySmoothness();
     testLiveOctaves();

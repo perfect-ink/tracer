@@ -70,7 +70,10 @@ public:
         if (cycles == 0.0) {
             return mCenter;  // the same cycle again
         }
+        // Matching starts from a whole sample. What the rounding takes has to go
+        // back, or each grain slips a little and the note goes out of tune.
         const auto reference = (int64_t)std::llround(mCenter);
+        const double rounded = mCenter - (double)reference;
         const double predicted = mCenter + cycles * period;
         if (std::fabs(cycles) <= kMaxCycles) {
             const auto near = (int64_t)std::llround(predicted);
@@ -78,13 +81,13 @@ public:
             double match = 0.0;
             const double found = bestMatch(source, reference, near - reach, near + reach, half, match);
             if (match >= kGoodMatch) {
-                mCenter = found;
+                mCenter = found + rounded;
                 return mCenter;
             }
         }
         // Playback jumped, or the sound changed: line up as well as possible.
         double match = 0.0;
-        mCenter = bestMatch(source, reference, middle - half / 2, middle + half / 2, half, match);
+        mCenter = bestMatch(source, reference, middle - half / 2, middle + half / 2, half, match) + rounded;
         return mCenter;
     }
 
