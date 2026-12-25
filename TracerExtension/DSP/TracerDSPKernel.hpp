@@ -373,10 +373,12 @@ public:
         const bool haveTransport = mTransportStateBlock && mTransportStateBlock(&flags, &position, &cycleStart, &cycleEnd);
         if (haveTransport) {
             const int64_t hostTimeline = (int64_t)std::llround(position);
+            const bool wasMoving = mTransportMoving;
             mTransportMoving = (flags & AUHostTransportStateMoving) != 0;
             // A host that says it's moving but repeats last cycle's position
             // hasn't updated it yet: carry on from where that cycle ended.
-            const bool stuck = mTransportMoving && mHaveHostTimeline && hostTimeline == mLastHostTimeline;
+            // Not when play has just started: it starts where it was stopped.
+            const bool stuck = wasMoving && mTransportMoving && mHaveHostTimeline && hostTimeline == mLastHostTimeline;
             mCycleTimeline = stuck ? mLastCycleEnd : hostTimeline;
             mHaveHostTimeline = true;
             mLastHostTimeline = hostTimeline;

@@ -524,13 +524,7 @@ private struct RollScroller: NSViewRepresentable {
         guard let point, context.coordinator.scrolledTo != point else { return }
         context.coordinator.scrolledTo = point
         // Once the roll has its new size, so the target isn't clamped to the old one.
-        DispatchQueue.main.async { [weak view] in
-            guard let scrollView = view?.enclosingScrollView else { return }
-            let clip = scrollView.contentView
-            let target = CGRect(origin: CGPoint(x: point.x, y: point.y - clip.bounds.height / 2), size: clip.bounds.size)
-            clip.scroll(to: clip.constrainBoundsRect(target).origin)
-            scrollView.reflectScrolledClipView(clip)
-        }
+        DispatchQueue.main.async { [weak view] in view?.show(point) }
     }
 
     /// Follows the scroll view it's placed in.
@@ -556,7 +550,37 @@ private struct RollScroller: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in self?.scrolled() }
         }
 
+        /// Where the roll was just scrolled to. SwiftUI moves a scroll view
+        /// whose content changes size, so zooming out during a capture would
+        /// leave it at the very top; until things settle, it's put back.
+        private var holding: CGPoint?
+        private var holds = 0
+
+        func show(_ point: CGPoint) {
+            holding = point
+            holds += 1
+            let hold = holds
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                if self?.holds == hold { self?.holding = nil }
+            }
+            scrollToHeld()
+        }
+
+        private func scrollToHeld() {
+            guard let point = holding, let scrollView = enclosingScrollView else { return }
+            let clip = scrollView.contentView
+            let target = CGRect(origin: CGPoint(x: point.x, y: point.y - clip.bounds.height / 2), size: clip.bounds.size)
+            let origin = clip.constrainBoundsRect(target).origin
+            guard hypot(origin.x - clip.bounds.minX, origin.y - clip.bounds.minY) > 0.5 else { return }
+            clip.scroll(to: origin)
+            scrollView.reflectScrolledClipView(clip)
+        }
+
         @objc private func scrolled() {
+            if holding != nil {
+                // Not now: SwiftUI may still be laying the roll out.
+                DispatchQueue.main.async { [weak self] in self?.scrollToHeld() }
+            }
             guard let top = enclosingScrollView?.contentView.bounds.minY, scroll.top != top else { return }
             scroll.top = top
         }
