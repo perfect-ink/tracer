@@ -7,6 +7,7 @@ struct TracerMainView: View {
     var parameterTree: ObservableAUParameterGroup
     let rawParameterTree: AUParameterTree
     @ObservedObject var editor: TracerEditor
+    let windowSizer: WindowSizer
     @Environment(\.voltaAccent) private var accent
 
     @State private var pointsPerSecond: CGFloat = 120
@@ -14,6 +15,7 @@ struct TracerMainView: View {
     @State private var confirmingClear = false
     @State private var quantizing = false
     @State private var snappingToKey = false
+    @State private var sizingWindow = false
     @State private var tool: PianoRollTool = .pointer
     @State private var choosingAudio = false
     @State private var pendingImport: PendingImport?
@@ -29,7 +31,7 @@ struct TracerMainView: View {
             LiveView(parameterTree: parameterTree, rawParameterTree: rawParameterTree, editor: editor,
                      editorMode: editorMode)
         }
-        .frame(minWidth: 860, minHeight: 460)
+        .frame(minWidth: WindowSize.minimum.width, minHeight: WindowSize.minimum.height)
         .background(Color.voltaCanvas)
         .voltaControls()
         .tint(accent)
@@ -86,7 +88,7 @@ struct TracerMainView: View {
     }
 
     private func toolbarContent(compact: Bool) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: compact ? 6 : 8) {
             LiveToggle(mode: parameterTree.global.mode, editorMode: editorMode)
                 .fixedSize()
             ModePicker(param: parameterTree.global.mode)
@@ -125,6 +127,8 @@ struct TracerMainView: View {
             toolbarDivider
             iconButton("minus.magnifyingglass", help: "Zoom out") { pointsPerSecond = max(20, pointsPerSecond / 1.5) }
             iconButton("plus.magnifyingglass", help: "Zoom in") { pointsPerSecond = min(1200, pointsPerSecond * 1.5) }
+            iconButton("macwindow", help: "Window Size") { sizingWindow = true }
+                .popover(isPresented: $sizingWindow, arrowEdge: .bottom) { WindowSizeView(sizer: windowSizer) }
             toolbarDivider
             // The spinner sits on the import button, so the toolbar doesn't shift while importing.
             iconButton("square.and.arrow.down", help: "Import Audio: trace the notes of a vocal that's already recorded") {

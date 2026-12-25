@@ -12,14 +12,15 @@ public class AudioUnitViewController: AUViewController, AUAudioUnitFactory {
     var hostingController: HostingController<TracerMainView>?
 
     private var observation: NSKeyValueObservation?
+    private lazy var windowSizer = WindowSizer(controller: self)
 
     deinit {
     }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        // Room for the piano roll; hosts may resize from here.
-        preferredContentSize = NSSize(width: 900, height: 560)
+        // Hosts may resize from here.
+        preferredContentSize = WindowSize.saved.size
 
         // Accessing the `audioUnit` parameter prompts the AU to be created via createAudioUnit(with:)
         guard let audioUnit = self.audioUnit else {
@@ -76,7 +77,7 @@ public class AudioUnitViewController: AUViewController, AUAudioUnitFactory {
             return
         }
         let content = TracerMainView(parameterTree: observableParameterTree, rawParameterTree: rawParameterTree,
-                                     editor: tracerUnit.editor)
+                                     editor: tracerUnit.editor, windowSizer: windowSizer)
         let host = HostingController(rootView: content)
         self.addChild(host)
         hostingController = host
@@ -100,6 +101,7 @@ public class AudioUnitViewController: AUViewController, AUAudioUnitFactory {
 
     public override func viewWillAppear() {
         super.viewWillAppear()
+        windowSizer.windowWillOpen()
         if let host = hostingController, host.view.superview == nil {
             attach(host)
         }

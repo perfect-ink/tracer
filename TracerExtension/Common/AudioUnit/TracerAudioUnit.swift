@@ -75,6 +75,13 @@ public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
         return Double(kernel.latencySamples()) / sampleRate
     }
 
+    /// Every size the controls fit in works, so a host may resize the window freely.
+    public override func supportedViewConfigurations(_ available: [AUAudioUnitViewConfiguration]) -> IndexSet {
+        IndexSet(available.indices.filter {
+            available[$0].width >= WindowSize.minimum.width && available[$0].height >= WindowSize.minimum.height
+        })
+    }
+
     // MARK: - MIDI
     public override var midiOutputNames: [String] {
         return ["Tracer MIDI Out"]
