@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "Biquad.hpp"
 #include "EditModel.hpp"
 #include "MidiMath.hpp"
 #include "PitchTrack.hpp"
@@ -107,41 +108,6 @@ public:
     float curveAt(int64_t index) const { return mCurve[(size_t)index]; }
 
 private:
-    // RBJ cookbook second-order filter, run once over the whole take.
-    struct Biquad {
-        double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
-
-        static Biquad make(double hz, double sampleRate, bool highPass) {
-            const double w = 2.0 * M_PI * hz / sampleRate;
-            const double alpha = std::sin(w) / (2.0 * M_SQRT1_2);
-            const double cosW = std::cos(w);
-            const double a0 = 1.0 + alpha;
-            Biquad f;
-            const double edge = highPass ? (1.0 + cosW) / 2.0 : (1.0 - cosW) / 2.0;
-            f.b0 = edge / a0;
-            f.b1 = (highPass ? -2.0 * edge : 2.0 * edge) / a0;
-            f.b2 = edge / a0;
-            f.a1 = -2.0 * cosW / a0;
-            f.a2 = (1.0 - alpha) / a0;
-            return f;
-        }
-        static Biquad highPass(double hz, double sampleRate) { return make(hz, sampleRate, true); }
-        static Biquad lowPass(double hz, double sampleRate) { return make(hz, sampleRate, false); }
-
-        void run(std::vector<float>& samples) const {
-            double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-            for (float& sample : samples) {
-                const double x = sample;
-                const double y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-                x2 = x1;
-                x1 = x;
-                y2 = y1;
-                y1 = y;
-                sample = (float)y;
-            }
-        }
-    };
-
     void dropShortNotes(double minimum) {
         std::vector<TraceEvent> kept;
         kept.reserve(mEvents.size());

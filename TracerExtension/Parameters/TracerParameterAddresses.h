@@ -35,5 +35,13 @@ typedef NS_ENUM(AUParameterAddress, TracerParameterAddress) {
     scaleNoteB = 24,
     // With no key held on the MIDI input: 0 = snap to the scale, 1 = pass
     // the pitch through as sung.
-    midiFallback = 25
+    midiFallback = 25,
+    // Input: what the pitch detector hears in Capture (never the audio
+    // that plays back).
+    inputLowCut = 26,
+    inputHighCut = 27,
+    lowestNote = 28,
+    highestNote = 29,
+    // Read-only meter: the level the detector hears, in dB.
+    inputLevel = 30
 };

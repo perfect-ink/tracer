@@ -24,6 +24,7 @@ struct HopResult {
     uint8_t velocity = 0;
     double pitch = 0.0;         // fractional MIDI note, 0 when gated
     double frequencyHz = 0.0;   // as detected, even when gated
+    float levelDb = -120.0f;    // the window's level
 };
 
 inline float rms(const float* samples, int count) {
@@ -35,12 +36,19 @@ inline float rms(const float* samples, int count) {
 }
 
 inline HopResult analyze(YinPitchDetector& detector, const float* window, int windowSize,
-                         float gateThresholdDb, float sensitivity) {
+                         float gateThresholdDb, float sensitivity,
+                         int lowestNote = 0, int highestNote = 127) {
     HopResult result;
     PitchEstimate estimate = detector.analyze(window);
     result.frequencyHz = estimate.frequencyHz;
     const float rmsDb = amplitudeToDecibels(rms(window, windowSize));
     result.gatesPassed = estimate.valid && rmsDb >= gateThresholdDb && estimate.confidence >= sensitivity;
+    if (result.gatesPassed) {
+        // Outside the singer's range counts as unvoiced: usually an octave error or noise.
+        const double pitch = frequencyToMidiNoteFloat(estimate.frequencyHz);
+        result.gatesPassed = pitch >= lowestNote - 0.5 && pitch <= highestNote + 0.5;
+    }
+    result.levelDb = rmsDb;
     if (result.gatesPassed) {
         result.note = frequencyToMidiNote(estimate.frequencyHz);
         result.cents = centsDeviation(estimate.frequencyHz, result.note);

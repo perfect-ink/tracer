@@ -30,7 +30,8 @@ struct ParameterKnob: View {
             return KnobSpec(range: range, defaultValue: Double(param.defaultValue), step: 0.5, unitSuffix: " st",
                             showsSign: true)
         case .hertz:
-            return KnobSpec(range: range, defaultValue: Double(param.defaultValue), step: step, unitSuffix: " Hz")
+            return KnobSpec(range: range, defaultValue: Double(param.defaultValue), step: step, unitSuffix: " Hz",
+                            isLogarithmic: range.lowerBound > 0)
         case .midiNoteNumber:
             return KnobSpec(range: range, defaultValue: Double(param.defaultValue), step: 1)
         default:

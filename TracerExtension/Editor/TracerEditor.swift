@@ -205,6 +205,13 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         var options = TraceOptions()
         options.gateThresholdDb = audioUnit.kernel.getParameter(TracerParameterAddress.gateThreshold.rawValue)
         options.sensitivity = audioUnit.kernel.getParameter(TracerParameterAddress.sensitivity.rawValue)
+        // The same Note Detection settings the live tracer used.
+        let lowCut = Double(audioUnit.kernel.getParameter(TracerParameterAddress.inputLowCut.rawValue))
+        let highCut = Double(audioUnit.kernel.getParameter(TracerParameterAddress.inputHighCut.rawValue))
+        options.lowCutHz = lowCut > 20.5 ? lowCut : 0
+        options.highCutHz = highCut < 15999 ? highCut : 0
+        options.lowestNote = Int32(audioUnit.kernel.getParameter(TracerParameterAddress.lowestNote.rawValue).rounded())
+        options.highestNote = Int32(audioUnit.kernel.getParameter(TracerParameterAddress.highestNote.rawValue).rounded())
         Task { @MainActor [weak self] in
             let take = await Task.detached(priority: .userInitiated) { [options] in
                 AudioImport.trace(samples, sampleRate: sampleRate, startSample: first, options: options)

@@ -4,12 +4,14 @@
 #include <CoreMIDI/CoreMIDI.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <memory>
 #include <span>
 #include <vector>
 
+#include "Biquad.hpp"
 #include "EditModel.hpp"
 #include "HeldNotes.hpp"
 #include "HopAnalysis.hpp"
@@ -148,6 +150,9 @@ public:
         mMeterNote = 0.0f;
         mMeterFrequency = 0.0f;
         mMeterNoteActive = 0.0f;
+        mMeterInputDb = -120.0f;
+        mFiltersDirty = true;
+        for (Biquad& filter : mInputFilters) filter.reset();
     }
 
     void deInitialize() {}
@@ -192,6 +197,20 @@ public:
             case TracerParameterAddress::midiFallback:
                 mPassThrough = value >= 0.5f;
                 break;
+            case TracerParameterAddress::inputLowCut:
+                mLowCutHz = value;
+                mFiltersDirty = true;
+                break;
+            case TracerParameterAddress::inputHighCut:
+                mHighCutHz = value;
+                mFiltersDirty = true;
+                break;
+            case TracerParameterAddress::lowestNote:
+                mLowestNote = (int)std::lround(value);
+                break;
+            case TracerParameterAddress::highestNote:
+                mHighestNote = (int)std::lround(value);
+                break;
             default:
                 if (int pitchClass = scaleNoteIndex(address); pitchClass >= 0) {
                     const auto bit = (uint16_t)(1u << pitchClass);
@@ -231,6 +250,16 @@ public:
                 return mLowLatency ? 1.0f : 0.0f;
             case TracerParameterAddress::midiFallback:
                 return mPassThrough ? 1.0f : 0.0f;
+            case TracerParameterAddress::inputLowCut:
+                return mLowCutHz;
+            case TracerParameterAddress::inputHighCut:
+                return mHighCutHz;
+            case TracerParameterAddress::lowestNote:
+                return (AUValue)mLowestNote;
+            case TracerParameterAddress::highestNote:
+                return (AUValue)mHighestNote;
+            case TracerParameterAddress::inputLevel:
+                return mMeterInputDb;
             default:
                 if (int pitchClass = scaleNoteIndex(address); pitchClass >= 0) {
                     return (mCustomScale >> pitchClass) & 1u ? 1.0f : 0.0f;
@@ -508,7 +537,8 @@ public:
             int samplesUntilNextHop = kHopSize - mSamplesSinceLastHop;
             AUAudioFrameCount chunk = std::min((AUAudioFrameCount)samplesUntilNextHop, frameCount - processed);
 
-            mRingBuffer.write(input + processed, (int)chunk);
+            filterForAnalysis(input + processed, (int)chunk);
+            mRingBuffer.write(mFilterScratch.data(), (int)chunk);
             std::copy(input + processed, input + processed + chunk, output + processed);
 
             mSamplesSinceLastHop += (int)chunk;
@@ -713,7 +743,8 @@ private:
 
         mRingBuffer.copyLatestWindow(mAnalysisWindow.data(), kWindowSize);
         const tracing::HopResult hop = tracing::analyze(mPitchDetector, mAnalysisWindow.data(), kWindowSize,
-                                                        mGateThresholdDb, mSensitivity);
+                                                        mGateThresholdDb, mSensitivity, mLowestNote, mHighestNote);
+        mMeterInputDb = hop.levelDb;
 
         NoteActionList actions = mNoteStateMachine.update(hop.gatesPassed, hop.note, hop.cents, hop.velocity, mPitchBendEnable);
         emitActions(hopTime, actions);
@@ -723,6 +754,31 @@ private:
         }
         mNoteTracer.hop(recording, centerSeconds, confirmSeconds, actions, hop.pitch);
         updateMeters(mNoteStateMachine.isSustaining(), mNoteStateMachine.sustainedNote(), (float)hop.frequencyHz);
+    }
+
+    /*
+     Runs Low Cut and High Cut (two stages each, 24 dB an octave) over what
+     the detector hears into mFilterScratch. Chunks are at most a hop long.
+     A cut at the edge of its range is off.
+     */
+    void filterForAnalysis(const float* input, int count) {
+        if (mFiltersDirty) {
+            mFiltersDirty = false;
+            const Biquad lowCut = Biquad::highPass(std::max(20.0f, mLowCutHz), mSampleRate);
+            const Biquad highCut = Biquad::lowPass(std::min(mHighCutHz, (float)(0.45 * mSampleRate)), mSampleRate);
+            mInputFilters[0].setCoefficients(lowCut);
+            mInputFilters[1].setCoefficients(lowCut);
+            mInputFilters[2].setCoefficients(highCut);
+            mInputFilters[3].setCoefficients(highCut);
+        }
+        const bool lowCutOn = mLowCutHz > kLowCutOffHz;
+        const bool highCutOn = mHighCutHz < kHighCutOffHz && mHighCutHz < 0.45 * mSampleRate;
+        for (int i = 0; i < count; ++i) {
+            float sample = input[i];
+            if (lowCutOn) sample = mInputFilters[1].process(mInputFilters[0].process(sample));
+            if (highCutOn) sample = mInputFilters[3].process(mInputFilters[2].process(sample));
+            mFilterScratch[(size_t)i] = sample;
+        }
     }
 
     void updateMeters(bool active, int note, float frequencyHz) {
@@ -755,6 +811,17 @@ private:
 
     float mGateThresholdDb = -40.0f;
     float mSensitivity = 0.5f;
+    // Input (what the detector hears). Matching the parameter defaults.
+    static constexpr float kLowCutOffHz = 20.5f;
+    static constexpr float kHighCutOffHz = 15999.0f;
+    float mLowCutHz = 60.0f;
+    float mHighCutHz = 16000.0f;
+    int mLowestNote = 36;
+    int mHighestNote = 84;
+    bool mFiltersDirty = true;
+    std::array<Biquad, 4> mInputFilters{};
+    std::array<float, kHopSize> mFilterScratch{};
+    float mMeterInputDb = -120.0f;
     bool mPitchBendEnable = true;
 
     AnalysisRingBuffer mRingBuffer;

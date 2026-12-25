@@ -12,6 +12,8 @@
 #include "NoteTracer.hpp"
 #include "OfflineTracer.hpp"
 #include "PsolaRenderer.hpp"
+#include "Biquad.hpp"
+#include "HopAnalysis.hpp"
 #include "Scale.hpp"
 #include "SyntheticVocal.hpp"
 #include "TimelineAudio.hpp"
@@ -857,6 +859,31 @@ void testImportOptions() {
 
 }  // namespace
 
+void testNoteDetectionInput() {
+    // A streaming filter, fed in hop-sized pieces, matches filtering the whole buffer.
+    std::vector<float> signal(4096);
+    for (size_t i = 0; i < signal.size(); ++i) signal[i] = (float)std::sin(0.05 * (double)i) + 0.3f * (float)std::sin(0.9 * (double)i);
+    std::vector<float> whole = signal;
+    Biquad::highPass(80.0, 48000.0).run(whole);
+    Biquad streaming = Biquad::highPass(80.0, 48000.0);
+    float worst = 0.0f;
+    for (size_t i = 0; i < signal.size(); ++i) worst = std::max(worst, std::fabs(streaming.process(signal[i]) - whole[i]));
+    check(worst < 1.0e-6f, "a streaming biquad matches the whole-buffer one");
+
+    // A clear A3 passes inside the range and is ignored outside it.
+    const double rate = 48000.0;
+    YinPitchDetector detector;
+    detector.prepare(rate, tracing::kWindowSize);
+    std::vector<float> window(tracing::kWindowSize);
+    for (int i = 0; i < tracing::kWindowSize; ++i) window[(size_t)i] = 0.5f * (float)std::sin(2.0 * M_PI * 220.0 * i / rate);
+    const auto inside = tracing::analyze(detector, window.data(), tracing::kWindowSize, -60.0f, 0.5f, 48, 72);
+    const auto outside = tracing::analyze(detector, window.data(), tracing::kWindowSize, -60.0f, 0.5f, 60, 84);
+    check(inside.gatesPassed && inside.note == 57, "A3 inside the singer's range is a note");
+    check(!outside.gatesPassed, "A3 below the singer's range is ignored");
+    check(inside.levelDb > -10.0f && inside.levelDb < -6.0f, "the hop reports its level");
+    std::printf("ok   note detection filters and range\n");
+}
+
 void testMatchKeys() {
     using namespace scale;
     int keys[12];
@@ -903,6 +930,7 @@ int main() {
     testImportOptions();
     testTakeContinuity();
     testMatchKeys();
+    testNoteDetectionInput();
     testRendererPitchShift();
     testRendererCorrection();
     testRendererTimeStretch();

@@ -48,6 +48,39 @@ let TracerParameterSpecs = ParameterTreeSpec {
             defaultValue: 0.0,
             valueStrings: ["Capture", "Play", "Live"]
         )
+        // Note Detection: what the detector hears, never the sound.
+        ParameterSpec(
+            address: .inputLowCut,
+            identifier: "inputLowCut",
+            name: "Low Cut",
+            units: .hertz,
+            valueRange: 20.0...400.0,
+            defaultValue: 60.0
+        )
+        ParameterSpec(
+            address: .inputHighCut,
+            identifier: "inputHighCut",
+            name: "High Cut",
+            units: .hertz,
+            valueRange: 1000.0...16000.0,
+            defaultValue: 16000.0
+        )
+        ParameterSpec(
+            address: .lowestNote,
+            identifier: "lowestNote",
+            name: "Lowest Note",
+            units: .midiNoteNumber,
+            valueRange: 24.0...72.0,
+            defaultValue: 36.0
+        )
+        ParameterSpec(
+            address: .highestNote,
+            identifier: "highestNote",
+            name: "Highest Note",
+            units: .midiNoteNumber,
+            valueRange: 48.0...96.0,
+            defaultValue: 84.0
+        )
         ParameterSpec(
             address: .pitchBendEnable,
             identifier: "pitchBendEnable",
@@ -145,6 +178,15 @@ let TracerParameterSpecs = ParameterTreeSpec {
             units: .hertz,
             valueRange: 0.0...2000.0,
             defaultValue: 0.0,
+            flags: [.flag_IsReadable, .flag_MeterReadOnly]
+        )
+        ParameterSpec(
+            address: .inputLevel,
+            identifier: "inputLevel",
+            name: "Input Level",
+            units: .decibels,
+            valueRange: -120.0...0.0,
+            defaultValue: -120.0,
             flags: [.flag_IsReadable, .flag_MeterReadOnly]
         )
         ParameterSpec(

@@ -252,7 +252,7 @@ private struct ModeControls: View {
             HStack(alignment: .center, spacing: 20) {
                 PitchReadoutView(parameterTree: rawParameterTree)
                     .frame(width: 120)
-                ParameterControlsView(parameterTree: parameterTree)
+                ParameterControlsView(parameterTree: parameterTree, rawParameterTree: rawParameterTree)
             }
         } else {
             // No pitch readout here: the incoming pitch matters while
