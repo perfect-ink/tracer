@@ -281,9 +281,62 @@ struct RecordedRegion: Codable, Equatable {
         }
         return result
     }
+
+    /// What's left of `regions` with `removed` taken out. Both must be merged.
+    static func subtracting(_ removed: [RecordedRegion], from regions: [RecordedRegion]) -> [RecordedRegion] {
+        var result: [RecordedRegion] = []
+        for region in regions {
+            var start = region.start
+            for hole in removed where hole.end > region.start && hole.start < region.end {
+                if hole.start > start { result.append(RecordedRegion(start: start, end: hole.start)) }
+                start = max(start, hole.end)
+            }
+            if start < region.end { result.append(RecordedRegion(start: start, end: region.end)) }
+        }
+        return result
+    }
+
+    /// The parts of `regions` that `others` cover too. Both must be merged.
+    static func intersection(_ regions: [RecordedRegion], _ others: [RecordedRegion]) -> [RecordedRegion] {
+        regions.flatMap { region in
+            others.compactMap { other in
+                let start = max(region.start, other.start), end = min(region.end, other.end)
+                return end > start ? RecordedRegion(start: start, end: end) : nil
+            }
+        }
+    }
 }
 
 extension Array where Element == TracedNote {
+    /// Where these notes were sung, widened by `padding` seconds each way.
+    func sungRegions(padding: Double = 0) -> [RecordedRegion] {
+        RecordedRegion.merged(map { RecordedRegion(start: $0.sourceStart - padding, end: $0.sourceEnd + padding) })
+    }
+
+    /// The part of this newly traced note that isn't `taken` by notes already
+    /// there. Traces of the same singing differ by a few milliseconds, so a
+    /// note is new if hardly any of it is taken; otherwise only a part sung
+    /// outside `captured`, what earlier passes had recorded, counts.
+    static func newPart(of note: TracedNote, taken: [RecordedRegion], captured: [RecordedRegion]) -> TracedNote? {
+        let whole = [RecordedRegion(start: note.sourceStart, end: note.sourceEnd)]
+        func longest(_ regions: [RecordedRegion]) -> RecordedRegion? {
+            regions.max { $0.end - $0.start < $1.end - $1.start }
+        }
+        let free = RecordedRegion.subtracting(taken, from: whole)
+        guard var part = longest(free) else { return nil }
+        if part.end - part.start < 0.8 * (note.sourceEnd - note.sourceStart) {
+            guard let fresh = longest(RecordedRegion.subtracting(captured, from: free)) else { return nil }
+            part = fresh
+        }
+        guard part.end - part.start >= TracedNote.minimumLength * 2 else { return nil }
+        var result = note
+        result.sourceStart = part.start
+        result.sourceEnd = part.end
+        result.start = part.start
+        result.end = part.end
+        return result
+    }
+
     /// Removes notes whose sung audio overlaps `region`, except those in `keeping`.
     func removingNotes(sungIn region: RecordedRegion, keeping: Set<UUID>) -> [TracedNote] {
         filter { note in

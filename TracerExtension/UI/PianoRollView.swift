@@ -7,11 +7,12 @@ import VoltaNative
 /// - Drag a note to move it in time and pitch (snaps to semitones; hold
 ///   Option for fine pitch). Dragging a selected note moves the whole selection.
 /// - Drag a note's left or right edge to stretch it.
-/// - Click to select, Shift-click to add to the selection, drag on empty
+/// - Press to select, Shift-click to add to the selection, drag on empty
 ///   space to select with a box. Double-click a note to split it there.
 /// - Delete removes the selected notes; Command-A selects all.
 ///
-/// Each note shows the sung pitch curve as it will play back.
+/// Each note shows its name and the sung pitch curve as it will play back. A
+/// piano keyboard down the left side stays put as the roll scrolls sideways.
 struct PianoRollView: View {
     @ObservedObject var editor: TracerEditor
     @Binding var pointsPerSecond: CGFloat
@@ -20,6 +21,12 @@ struct PianoRollView: View {
     @Environment(\.voltaAccent) private var accent
     @Environment(\.voltaPalette) private var palette
 
+    @State private var press: Press?
+    /// The last click that could be the first half of a double-click.
+    @State private var lastClick: (time: Date, location: CGPoint)?
+    /// Goes back to false when a gesture ends or the system cancels it.
+    @GestureState private var isPressing = false
+    @StateObject private var scroll = RollScroll()
     @State private var drag: DragState?
     @State private var marquee: CGRect?
     /// The last point of a pencil stroke, in seconds and pitch.
@@ -30,6 +37,15 @@ struct PianoRollView: View {
     @State private var followPoint: CGPoint?
     @FocusState private var focused: Bool
     @AppStorage(QuantizeSettings.divisionKey) private var quantizeDivision = QuantizeSettings.defaultDivision
+
+    /// The mouse button held down on the roll.
+    private struct Press {
+        let start: CGPoint
+        let isDoubleClick: Bool
+        /// The note a plain click selects on its own once the button is released.
+        let narrowsTo: UUID?
+        var moved = false
+    }
 
     private struct DragState {
         let handle: PianoRollLayout.Handle
@@ -54,6 +70,14 @@ struct PianoRollView: View {
     }
 
     var body: some View {
+        HStack(spacing: 0) {
+            KeyboardView(scroll: scroll, layout: layout, highlighted: Set(editor.selectedNotes.map { Int($0.pitch.rounded()) }))
+                .frame(width: KeyboardView.width)
+            roll
+        }
+    }
+
+    private var roll: some View {
         GeometryReader { viewport in
             scrollView
                 .background {
@@ -155,17 +179,11 @@ struct PianoRollView: View {
                 PlayheadView(transport: editor.transport, layout: layout)
             }
             .frame(width: contentSize.width, height: contentSize.height)
-            .background { RollScroller(point: followPoint.map { CGPoint(x: $0.x, y: $0.y + BarRuler.height) }) }
+            .background { RollScroller(point: followPoint.map { CGPoint(x: $0.x, y: $0.y + BarRuler.height) }, scroll: scroll) }
             .contentShape(Rectangle())
-            .gesture(dragGesture)
-            .onTapGesture(count: 2, coordinateSpace: .local) { location in
-                if let hit = layout.hit(location, in: editor.notes) {
-                    editor.split(hit.note, at: layout.seconds(atX: location.x))
-                }
-            }
-            .onTapGesture(count: 1, coordinateSpace: .local) { location in
-                focused = true
-                select(at: location, adding: NSEvent.modifierFlags.contains(.shift))
+            .gesture(pressGesture)
+            .onChange(of: isPressing) { _, pressing in
+                if !pressing { endPress() }
             }
             .onContinuousHover(coordinateSpace: .local) { phase in
                 switch phase {
@@ -191,14 +209,19 @@ struct PianoRollView: View {
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
-        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+        // A Mac's Delete key sends U+007F, which isn't SwiftUI's `.delete` (U+0008).
+        .onKeyPress(keys: [.delete, .deleteForward, KeyEquivalent("\u{7F}")]) { _ in
             editor.deleteSelected()
             return .handled
         }
-        .onKeyPress(characters: CharacterSet(charactersIn: "a")) { press in
-            guard press.modifiers.contains(.command) else { return .ignored }
-            editor.selection = Set(editor.notes.map(\.id))
-            return .handled
+        .background {
+            // A shortcut rather than a key press, because a host's own Select All
+            // menu item is offered Command-A before key presses are.
+            Button("Select All") { editor.selection = Set(editor.notes.map(\.id)) }
+                .keyboardShortcut("a", modifiers: .command)
+                .disabled(editor.notes.isEmpty)
+                .opacity(0)
+                .accessibilityHidden(true)
         }
         .overlay {
             if editor.notes.isEmpty && editor.liveRegion == nil {
@@ -213,9 +236,20 @@ struct PianoRollView: View {
 
     // MARK: - Gestures
 
-    private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 3, coordinateSpace: .local)
+    /*
+     One gesture for clicks and drags, starting the moment the button goes
+     down. Separate single and double tap gestures would hold every click back
+     until a second one could no longer follow.
+     */
+    private var pressGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .updating($isPressing) { _, pressing, _ in pressing = true }
             .onChanged { value in
+                if press == nil { beginPress(at: value.startLocation, time: value.time) }
+                if press?.moved == false {
+                    guard hypot(value.translation.width, value.translation.height) >= 3 else { return }
+                    press?.moved = true
+                }
                 if tool == .pencil {
                     continueStroke(at: value.location)
                     return
@@ -230,16 +264,57 @@ struct PianoRollView: View {
                     selectInMarquee()
                 }
             }
-            .onEnded { _ in
-                drag = nil
-                marquee = nil
-                stroke = nil
+            .onEnded { value in
+                if let press, !press.moved { click(press, time: value.time) }
+                endPress()
             }
+    }
+
+    /// The button went down: select what's under it straight away.
+    private func beginPress(at location: CGPoint, time: Date) {
+        focused = true
+        let adding = NSEvent.modifierFlags.contains(.shift)
+        let isDoubleClick = !adding && lastClick.map {
+            time.timeIntervalSince($0.time) < NSEvent.doubleClickInterval
+                && hypot(location.x - $0.location.x, location.y - $0.location.y) < 5
+        } ?? false
+        let note = layout.hit(location, in: editor.notes)?.note
+        // A selected note may be about to drag the whole selection, so
+        // changing that waits until the button is released without moving.
+        let wasSelected = note.map { editor.selection.contains($0.id) } ?? false
+        press = Press(start: location, isDoubleClick: isDoubleClick, narrowsTo: wasSelected ? note?.id : nil)
+        if let note {
+            if !wasSelected { editor.selection = adding ? editor.selection.union([note.id]) : [note.id] }
+        } else if !adding {
+            editor.selection = []
+        }
+    }
+
+    /// The button came up where it went down.
+    private func click(_ press: Press, time: Date) {
+        if press.isDoubleClick, let hit = layout.hit(press.start, in: editor.notes) {
+            lastClick = nil
+            editor.split(hit.note, at: layout.seconds(atX: press.start.x))
+            return
+        }
+        lastClick = (time, press.start)
+        guard let id = press.narrowsTo else { return }
+        if NSEvent.modifierFlags.contains(.shift) {
+            editor.selection.remove(id)
+        } else {
+            editor.selection = [id]
+        }
+    }
+
+    private func endPress() {
+        press = nil
+        drag = nil
+        marquee = nil
+        stroke = nil
     }
 
     /// The pencil: draws the pitch under the pointer onto the note there.
     private func continueStroke(at location: CGPoint) {
-        focused = true
         let point = (time: layout.seconds(atX: location.x), pitch: layout.pitch(atY: location.y))
         if stroke == nil {
             editor.checkpoint()
@@ -249,17 +324,12 @@ struct PianoRollView: View {
     }
 
     private func beginDrag(at location: CGPoint) {
-        focused = true
         guard let hit = layout.hit(location, in: editor.notes) else {
-            if !NSEvent.modifierFlags.contains(.shift) { editor.selection = [] }
             marquee = CGRect(origin: location, size: .zero)
             return
         }
         let note = hit.note
         let handle = hit.handle
-        if !editor.selection.contains(note.id) {
-            editor.selection = NSEvent.modifierFlags.contains(.shift) ? editor.selection.union([note.id]) : [note.id]
-        }
         // Edges stretch only the note grabbed; the body moves the selection.
         let moving = handle == .body ? editor.selectedNotes : [note]
         editor.checkpoint()
@@ -301,18 +371,6 @@ struct PianoRollView: View {
         }
     }
 
-    private func select(at location: CGPoint, adding: Bool) {
-        guard let note = layout.hit(location, in: editor.notes)?.note else {
-            if !adding { editor.selection = [] }
-            return
-        }
-        if adding {
-            editor.selection.formSymmetricDifference([note.id])
-        } else {
-            editor.selection = [note.id]
-        }
-    }
-
     private func selectInMarquee() {
         guard let marquee else { return }
         editor.selection = Set(editor.notes.filter { layout.rect(for: $0).intersects(marquee) }.map(\.id))
@@ -331,18 +389,15 @@ struct PianoRollView: View {
     // MARK: - Drawing
 
     private func drawGrid(in context: inout GraphicsContext, size: CGSize) {
-        // Rows: darker bands for the black keys, a label on every C.
-        let blackKeys: Set<Int> = [1, 3, 6, 8, 10]
+        // Rows: darker bands for the black keys, a line under every C.
         for pitch in PianoRollLayout.lowestPitch...PianoRollLayout.highestPitch {
             let row = CGRect(x: 0, y: layout.y(Double(pitch)), width: size.width, height: PianoRollLayout.rowHeight)
-            if blackKeys.contains(pitch % 12) {
-                context.fill(Path(row), with: .color(palette.text.opacity(0.035)))
+            if PianoRollLayout.isBlackKey(pitch) {
+                context.fill(Path(row), with: .color(palette.text.opacity(0.06)))
             }
             if pitch % 12 == 0 {
                 context.fill(Path(CGRect(x: 0, y: row.maxY - 0.5, width: size.width, height: 0.5)),
                              with: .color(palette.text.opacity(0.12)))
-                context.draw(Text(TracedNote.name(of: pitch)).font(.system(size: 9)).foregroundStyle(palette.secondary),
-                             at: CGPoint(x: 14, y: row.midY), anchor: .leading)
             }
         }
 
@@ -391,13 +446,33 @@ struct PianoRollView: View {
             context.fill(shape, with: .color(accent.opacity(selected ? 0.75 : 0.35)))
             context.stroke(shape, with: .color(accent.opacity(selected ? 1 : 0.6)), lineWidth: selected ? 1.5 : 1)
             drawCurve(for: note, in: &context, selected: selected)
+        }
+        drawNames(in: &context)
+    }
 
-            if frame.width > 34 {
-                context.draw(Text(TracedNote.name(of: Int(note.pitch.rounded())))
-                                .font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(palette.text),
-                             at: CGPoint(x: frame.minX + 4, y: frame.midY), anchor: .leading)
+    /// Each note's name: inside the note, or just above one too short to hold
+    /// it. Where names would overlap, a selected note's wins, then the earlier.
+    private func drawNames(in context: inout GraphicsContext) {
+        var names: [Int: (text: GraphicsContext.ResolvedText, size: CGSize)] = [:]
+        var drawn: [CGRect] = []
+        let ordered = editor.notes.map { (note: $0, selected: editor.selection.contains($0.id)) }
+            .sorted { $0.selected != $1.selected ? $0.selected : $0.note.start < $1.note.start }
+        for (note, _) in ordered {
+            let pitch = Int(note.pitch.rounded())
+            if names[pitch] == nil {
+                let text = context.resolve(Text(TracedNote.name(of: pitch))
+                    .font(.system(size: 9, weight: .medium)).foregroundStyle(palette.text))
+                names[pitch] = (text, text.measure(in: CGSize(width: 100, height: 100)))
             }
+            guard let name = names[pitch] else { continue }
+            let frame = layout.rect(for: note)
+            let fits = frame.width >= name.size.width + 8
+            let box = CGRect(origin: fits ? CGPoint(x: frame.minX + 4, y: frame.midY - name.size.height / 2)
+                                          : CGPoint(x: frame.minX, y: frame.minY - name.size.height),
+                             size: name.size)
+            guard !drawn.contains(where: { $0.intersects(box) }) else { continue }
+            drawn.append(box)
+            context.draw(name.text, in: box)
         }
     }
 
@@ -433,17 +508,19 @@ struct PianoRollView: View {
 /*
  Scrolls the roll so `point` is at the left edge, centred vertically, each
  time it changes. It moves the enclosing NSScrollView itself, because
- ScrollViewReader.scrollTo doesn't move a two-axis ScrollView sideways.
+ ScrollViewReader.scrollTo doesn't move a two-axis ScrollView sideways. It
+ also reports how far the roll has scrolled, for the keyboard beside it.
  */
 private struct RollScroller: NSViewRepresentable {
     let point: CGPoint?
+    let scroll: RollScroll
 
     final class Coordinator { var scrolledTo: CGPoint? }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeNSView(context: Context) -> ScrollWatcher { ScrollWatcher(scroll: scroll) }
 
-    func updateNSView(_ view: NSView, context: Context) {
+    func updateNSView(_ view: ScrollWatcher, context: Context) {
         guard let point, context.coordinator.scrolledTo != point else { return }
         context.coordinator.scrolledTo = point
         // Once the roll has its new size, so the target isn't clamped to the old one.
@@ -454,6 +531,92 @@ private struct RollScroller: NSViewRepresentable {
             clip.scroll(to: clip.constrainBoundsRect(target).origin)
             scrollView.reflectScrolledClipView(clip)
         }
+    }
+
+    /// Follows the scroll view it's placed in.
+    final class ScrollWatcher: NSView {
+        private let scroll: RollScroll
+
+        init(scroll: RollScroll) {
+            self.scroll = scroll
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        // The host takes the view out of its window and puts it back.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            guard window != nil, let clip = enclosingScrollView?.contentView else { return }
+            clip.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
+                                                   name: NSView.boundsDidChangeNotification, object: clip)
+            DispatchQueue.main.async { [weak self] in self?.scrolled() }
+        }
+
+        @objc private func scrolled() {
+            guard let top = enclosingScrollView?.contentView.bounds.minY, scroll.top != top else { return }
+            scroll.top = top
+        }
+    }
+}
+
+/// How far down the roll has scrolled. Kept apart from the roll so scrolling
+/// redraws only the keyboard.
+private final class RollScroll: ObservableObject {
+    @Published var top: CGFloat = 0
+}
+
+/*
+ The piano keyboard down the left side. Each key lines up with its row in the
+ roll and is named, and the selected notes' keys are lit. It moves up and down
+ with the roll but not sideways.
+ */
+private struct KeyboardView: View {
+    static let width: CGFloat = 52
+    @ObservedObject var scroll: RollScroll
+    let layout: PianoRollLayout
+    let highlighted: Set<Int>
+    @Environment(\.voltaAccent) private var accent
+    @Environment(\.voltaPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Canvas { context, size in
+            // Piano colours in light and dark mode alike, so it reads as a keyboard.
+            let white = Color(white: colorScheme == .dark ? 0.78 : 0.99)
+            let line = Color.black.opacity(0.25)
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(white))
+            for pitch in PianoRollLayout.lowestPitch...PianoRollLayout.highestPitch {
+                let row = CGRect(x: 0, y: layout.y(Double(pitch)) + BarRuler.height - scroll.top,
+                                 width: size.width, height: PianoRollLayout.rowHeight)
+                guard row.maxY > BarRuler.height, row.minY < size.height else { continue }
+                if highlighted.contains(pitch) {
+                    context.fill(Path(row), with: .color(accent.opacity(0.45)))
+                }
+                let isC = pitch % 12 == 0
+                if PianoRollLayout.isBlackKey(pitch) {
+                    context.fill(Path(CGRect(x: 0, y: row.minY + 1, width: size.width * 0.5, height: row.height - 2)),
+                                 with: .color(Color(white: 0.13)))
+                } else if isC || pitch % 12 == 5 {
+                    // C and F have a white key right below them.
+                    context.fill(Path(CGRect(x: 0, y: row.maxY - 0.5, width: size.width, height: 0.5)), with: .color(line))
+                }
+                context.draw(Text(TracedNote.name(of: pitch))
+                                .font(.system(size: 9, weight: isC || highlighted.contains(pitch) ? .bold : .regular))
+                                .foregroundStyle(Color.black.opacity(0.8)),
+                             at: CGPoint(x: size.width - 4, y: row.midY), anchor: .trailing)
+            }
+            // The corner beside the bar numbers, and the edge against the roll.
+            context.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: BarRuler.height)), with: .color(palette.canvas))
+            context.fill(Path(CGRect(x: 0, y: BarRuler.height - 0.5, width: size.width, height: 0.5)),
+                         with: .color(palette.text.opacity(0.12)))
+            context.fill(Path(CGRect(x: size.width - 0.5, y: BarRuler.height, width: 0.5, height: size.height)),
+                         with: .color(line))
+        }
+        .accessibilityHidden(true)
     }
 }
 

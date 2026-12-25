@@ -82,6 +82,14 @@ let TracerParameterSpecs = ParameterTreeSpec {
             defaultValue: 84.0
         )
         ParameterSpec(
+            address: .keepNotes,
+            identifier: "keepNotes",
+            name: "Keep Notes",
+            units: .boolean,
+            valueRange: 0.0...1.0,
+            defaultValue: 1.0
+        )
+        ParameterSpec(
             address: .pitchBendEnable,
             identifier: "pitchBendEnable",
             name: "Pitch Bend",

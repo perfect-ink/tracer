@@ -3,8 +3,9 @@ import Combine
 import SwiftUI
 import VoltaNative
 
-/// Capture mode's controls: the collapsible Note Detection section, and
-/// whether pitch bends go out with the MIDI notes.
+/// Capture mode's controls: the collapsible Note Detection section, whether
+/// capturing leaves existing notes alone, and whether pitch bends go out with
+/// the MIDI notes.
 struct ParameterControlsView: View {
     var parameterTree: ObservableAUParameterGroup
     let rawParameterTree: AUParameterTree
@@ -12,8 +13,12 @@ struct ParameterControlsView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 20) {
             NoteDetectionView(global: parameterTree.global, rawParameterTree: rawParameterTree)
-            ParameterToggle(param: parameterTree.global.pitchBendEnable)
-                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 10) {
+                ParameterToggle(param: parameterTree.global.keepNotes)
+                    .help("Capturing again leaves your notes as they are and only adds notes where there are none. Turn it off to replace them")
+                ParameterToggle(param: parameterTree.global.pitchBendEnable)
+            }
+            .padding(.top, 2)
         }
     }
 }

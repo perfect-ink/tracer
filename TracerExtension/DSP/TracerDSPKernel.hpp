@@ -216,6 +216,9 @@ public:
             case TracerParameterAddress::highestNote:
                 mHighestNote = (int)std::lround(value);
                 break;
+            case TracerParameterAddress::keepNotes:
+                mKeepNotes = value >= 0.5f;
+                break;
             default:
                 if (int pitchClass = scaleNoteIndex(address); pitchClass >= 0) {
                     const auto bit = (uint16_t)(1u << pitchClass);
@@ -265,6 +268,8 @@ public:
                 return (AUValue)mHighestNote;
             case TracerParameterAddress::inputLevel:
                 return mMeterInputDb;
+            case TracerParameterAddress::keepNotes:
+                return mKeepNotes ? 1.0f : 0.0f;
             default:
                 if (int pitchClass = scaleNoteIndex(address); pitchClass >= 0) {
                     return (mCustomScale >> pitchClass) & 1u ? 1.0f : 0.0f;
@@ -404,15 +409,20 @@ public:
 
     // Publishes the edited notes and recorded regions to the render thread.
     // `drawn` holds every note's drawn curve, which the notes index into.
+    // `kept` is what Capture mustn't record over (sorted, non-overlapping).
     void publishEdits(const TracerNoteData* notes, int32_t noteCount,
                       const TracerRegionData* regions, int32_t regionCount,
-                      const float* drawn, int32_t drawnCount) {
+                      const float* drawn, int32_t drawnCount,
+                      const TracerRegionData* kept, int32_t keptCount) {
         EditSnapshot& snapshot = mEditor->edits.back();
         noteCount = std::clamp<int32_t>(noteCount, 0, EditSnapshot::kMaxNotes);
         regionCount = std::clamp<int32_t>(regionCount, 0, EditSnapshot::kMaxRegions);
         drawnCount = std::clamp<int32_t>(drawnCount, 0, EditSnapshot::kMaxDrawn);
         std::copy(notes, notes + noteCount, snapshot.notes.begin());
         std::copy(regions, regions + regionCount, snapshot.regions.begin());
+        keptCount = std::clamp<int32_t>(keptCount, 0, EditSnapshot::kMaxKept);
+        std::copy(kept, kept + keptCount, snapshot.kept.begin());
+        snapshot.keptCount = keptCount;
         if (drawn != nullptr) {
             std::copy(drawn, drawn + drawnCount, snapshot.drawn.begin());
         }
@@ -644,9 +654,11 @@ private:
             mEditor->host.takeStarts.fetch_add(1, std::memory_order_relaxed);
             mEditor->recording.store(true, std::memory_order_relaxed);
         }
-        if (!mEditor->audio.write(timeline, input, frameCount)) {
-            mEditor->droppedAudio.store(true, std::memory_order_relaxed);
-        }
+        mEditor->edits.acquire().forEachUnkept(timeline, (int64_t)frameCount, mSampleRate, [&](int64_t first, int64_t count) {
+            if (!mEditor->audio.write(first, input + (first - timeline), count)) {
+                mEditor->droppedAudio.store(true, std::memory_order_relaxed);
+            }
+        });
         mRecordExpected = timeline + (int64_t)frameCount;
         mEditor->recordHeadSeconds.store((double)mRecordExpected / mSampleRate, std::memory_order_relaxed);
     }
@@ -769,7 +781,7 @@ private:
         NoteActionList actions = mNoteStateMachine.update(hop.gatesPassed, hop.note, hop.cents, hop.velocity, mPitchBendEnable);
         emitActions(hopTime, actions);
 
-        if (recording && centerSample >= 0) {
+        if (recording && centerSample >= 0 && !mEditor->edits.acquire().isKept(centerSeconds)) {
             mEditor->audio.writeCurve(centerSample / kHopSize, (float)hop.pitch);
         }
         mNoteTracer.hop(recording, centerSeconds, confirmSeconds, actions, hop.pitch);
@@ -843,6 +855,9 @@ private:
     std::array<float, kHopSize> mFilterScratch{};
     float mMeterInputDb = -120.0f;
     bool mPitchBendEnable = true;
+    // Capture leaves existing notes alone. The editor reads it and publishes
+    // what to keep, so the render thread only looks at the snapshot.
+    bool mKeepNotes = true;
 
     AnalysisRingBuffer mRingBuffer;
     std::vector<float> mAnalysisWindow;

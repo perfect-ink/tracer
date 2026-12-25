@@ -92,6 +92,9 @@ public class AudioUnitViewController: AUViewController, AUAudioUnitFactory {
      */
     public override func viewWillDisappear() {
         super.viewWillDisappear()
+        // Let go of the keyboard first. SwiftUI would otherwise think the roll
+        // still has it when the view returns, and ignore the click that asks for it.
+        view.window?.makeFirstResponder(nil)
         hostingController?.view.removeFromSuperview()
     }
 

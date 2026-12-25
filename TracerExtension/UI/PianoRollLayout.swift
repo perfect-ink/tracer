@@ -17,6 +17,8 @@ struct PianoRollLayout {
 
     var pointsPerSecond: CGFloat
 
+    static func isBlackKey(_ pitch: Int) -> Bool { [1, 3, 6, 8, 10].contains(pitch % 12) }
+
     static var rowCount: Int { highestPitch - lowestPitch + 1 }
     static var contentHeight: CGFloat { CGFloat(rowCount) * rowHeight }
 

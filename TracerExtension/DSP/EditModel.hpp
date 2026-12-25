@@ -55,6 +55,7 @@ struct EditSnapshot {
     static constexpr int kMaxRegions = 256;
     // Room for drawn curves: about 23 minutes at one value per 256 samples.
     static constexpr int kMaxDrawn = 1 << 18;
+    static constexpr int kMaxKept = 8192;
 
     // Sorted by destination start, non-overlapping (the publisher sorts them).
     std::array<TracerNoteData, kMaxNotes> notes;
@@ -62,7 +63,52 @@ struct EditSnapshot {
     std::array<TracerRegionData, kMaxRegions> regions;
     int regionCount = 0;
     std::array<float, kMaxDrawn> drawn;
+    // Stretches of the recording that Capture leaves alone, because a note
+    // there is being kept. Sorted and non-overlapping.
+    std::array<TracerRegionData, kMaxKept> kept;
+    int keptCount = 0;
     uint64_t version = 0;
+
+    // Index of the first kept stretch that ends after `seconds`.
+    int keptFrom(double seconds) const {
+        int lo = 0, hi = keptCount;
+        while (lo < hi) {
+            const int mid = (lo + hi) / 2;
+            if (kept[(size_t)mid].end <= seconds) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    }
+
+    bool isKept(double seconds) const {
+        const int i = keptFrom(seconds);
+        return i < keptCount && kept[(size_t)i].start <= seconds;
+    }
+
+    // Calls `write(first, count)` for each run of samples in
+    // [start, start + count) that isn't kept.
+    template <typename Write>
+    void forEachUnkept(int64_t start, int64_t count, double sampleRate, Write&& write) const {
+        const int64_t end = start + count;
+        int64_t at = start;
+        for (int i = keptFrom((double)start / sampleRate); i < keptCount && at < end; ++i) {
+            const auto keptStart = (int64_t)std::floor(kept[(size_t)i].start * sampleRate);
+            const auto keptEnd = (int64_t)std::ceil(kept[(size_t)i].end * sampleRate);
+            if (keptStart >= end) {
+                break;
+            }
+            if (keptStart > at) {
+                write(at, keptStart - at);
+            }
+            at = std::max(at, keptEnd);
+        }
+        if (at < end) {
+            write(at, end - at);
+        }
+    }
 
     /*
      The drawn pitch (semitones from the note's pitch) at `fraction` (0...1)

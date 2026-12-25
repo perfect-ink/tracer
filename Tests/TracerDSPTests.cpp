@@ -149,6 +149,29 @@ void testEditModel() {
     check(edits->regionContains(1.5) && !edits->regionContains(2.0), "region test is half-open");
 }
 
+void testKeptRegions() {
+    auto edits = std::make_unique<EditSnapshot>();
+    auto runs = [&](int64_t start, int64_t count) {
+        std::vector<std::pair<int64_t, int64_t>> result;
+        edits->forEachUnkept(start, count, 1000.0, [&](int64_t first, int64_t length) { result.push_back({first, length}); });
+        return result;
+    };
+    using Runs = std::vector<std::pair<int64_t, int64_t>>;
+    check(runs(0, 512) == Runs{{0, 512}}, "with nothing kept, everything is recorded");
+    check(!edits->isKept(0.1), "and nowhere is kept");
+
+    edits->kept[0] = {1.0, 2.0};
+    edits->kept[1] = {2.5, 3.0};
+    edits->keptCount = 2;
+    check(edits->isKept(1.0) && edits->isKept(1.999) && !edits->isKept(2.0) && !edits->isKept(0.999) && edits->isKept(2.75),
+          "a kept stretch holds its start but not its end");
+    check(runs(900, 200) == Runs{{900, 100}}, "recording stops where a kept stretch starts");
+    check(runs(1200, 300).empty(), "nothing is recorded inside one");
+    check(runs(1900, 200) == Runs{{2000, 100}}, "and carries on where it ends");
+    check(runs(500, 3000) == Runs{{500, 500}, {2000, 500}, {3000, 500}}, "a block can span several");
+    check(runs(3000, 100) == Runs{{3000, 100}}, "past the last one everything is recorded");
+}
+
 void testExchangeAndQueue() {
     auto exchange = std::make_unique<SnapshotExchange>();
     exchange->back().noteCount = 1;
@@ -923,6 +946,7 @@ void testTakeContinuity() {
 int main() {
     testTimelineAudio();
     testEditModel();
+    testKeptRegions();
     testExchangeAndQueue();
     testNoteTracer();
     testOfflineTracer();

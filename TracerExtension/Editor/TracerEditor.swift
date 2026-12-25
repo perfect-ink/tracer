@@ -45,12 +45,34 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private static let hostLog = Logger(subsystem: "com.tracer.Tracer.TracerExtension", category: "host")
     private var needsPublish = true
     private var openNotes: [UInt32: UUID] = [:]
+    /// The notes captured by the pass being recorded.
     private var segmentNotes: Set<UUID> = []
+
+    // Keep Notes: capturing again only adds notes where there are none.
+    /// Whether the pass being recorded keeps existing notes. Set when it
+    /// starts, so turning the switch mid-pass waits for the next one.
+    private var passKeepsNotes = true
+    /// Keep Notes as last published to the render thread.
+    private var publishedKeepNotes: Bool?
+    /// Where deleted notes were sung. They stay deleted when that stretch is
+    /// captured again, and their audio stays so undo can bring them back.
+    private var deletedRegions: [RecordedRegion] = []
+    /// Ended passes still being traced, whose audio mustn't change until then.
+    private var pendingTraces: [Int: RecordedRegion] = [:]
+    /// Captured notes the undo history doesn't have yet; see `fileCapturedNotes()`.
+    private var unfiledNotes: Set<UUID> = []
+    /// Counts passes and imports, and keeps the last few that replaced what
+    /// was there, so a trace that finishes late leaves those stretches alone.
+    private var passNumber = 0
+    private var replacedRegions: [(number: Int, region: RecordedRegion)] = []
+    /// Goes up when the whole recording is swapped, so late traces are dropped.
+    private var recordingNumber = 0
 
     // A copy of the model for saving from any thread.
     private let saveLock = NSLock()
     private var savedNotes: [TracedNote] = []
     private var savedRegions: [RecordedRegion] = []
+    private var savedDeletedRegions: [RecordedRegion] = []
     /// A session the host restored before audio started; see `restore(from:)`.
     private var pendingSession: Data?
 
@@ -104,12 +126,14 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         }
 
         if var live = liveRegion {
+            let lastEnd = live.end
             live.end = audioUnit.kernel.recordHeadSeconds()
             liveRegion = live
-            replaceNotes(sungIn: live)
-            let openEnd = live.end - Self.analysisLag
+            if !passKeepsNotes { replaceNotes(sungIn: live, since: lastEnd) }
             for uuid in openNotes.values {
-                if let index = notes.firstIndex(where: { $0.id == uuid }), notes[index].end < openEnd {
+                guard let index = notes.firstIndex(where: { $0.id == uuid }) else { continue }
+                let openEnd = liveNoteEnd(live.end - Self.analysisLag, start: notes[index].sourceStart)
+                if notes[index].end < openEnd {
                     notes[index].end = openEnd
                     notes[index].sourceEnd = openEnd
                 }
@@ -117,7 +141,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         }
         fillGaps()
 
-        if needsPublish {
+        if needsPublish || keepsNotes != publishedKeepNotes {
             publish()
         }
         logHost()
@@ -154,29 +178,43 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private func handle(_ event: TraceEvent) {
         switch EventKind(rawValue: event.kind) {
         case .segmentStart:
+            liveRegion = nil
+            passKeepsNotes = keepsNotes
+            passNumber += 1
             // New audio replaces what older note lists pointed at.
-            clearHistory()
+            if !passKeepsNotes { clearHistory() }
             liveRegion = RecordedRegion(start: event.time, end: event.time)
             segmentNotes = []
         case .segmentEnd:
             let region = RecordedRegion(start: liveRegion?.start ?? event.time, end: event.time)
-            replaceNotes(sungIn: region)
+            if !passKeepsNotes {
+                replaceNotes(sungIn: region, since: liveRegion?.end ?? region.start)
+                noteReplaced(region)
+            }
+            let captured = passKeepsNotes ? regions : []
             regions = RecordedRegion.merged(regions + [region])
             liveRegion = nil
             openNotes = [:]
-            retrace(region, replacing: segmentNotes)
+            let ids = segmentNotes
+            segmentNotes = []
+            retrace(region, replacing: ids, captured: captured)
         case .noteStart:
+            // Where an earlier pass has been, its notes stay. Anything new
+            // there is added by fillGaps() and the trace after the pass.
+            if passKeepsNotes, regions.contains(where: { $0.start <= event.time && event.time < $0.end }) { return }
             let note = TracedNote(sourceStart: event.time, sourceEnd: event.time + TracedNote.minimumLength,
                                   center: event.value, velocity: Double(event.velocity) * 127)
             openNotes[event.id] = note.id
             segmentNotes.insert(note.id)
+            unfiledNotes.insert(note.id)
             notes.append(note)
         case .noteEnd:
             guard let uuid = openNotes.removeValue(forKey: event.id),
                   let index = notes.firstIndex(where: { $0.id == uuid }) else { return }
             var note = notes[index]
-            note.end = event.time
-            note.sourceEnd = event.time
+            let end = liveNoteEnd(event.time, start: note.sourceStart)
+            note.end = end
+            note.sourceEnd = end
             note.center = event.value
             note.pitch = event.value.rounded()
             if note.length < TracedNote.minimumLength * 2 {
@@ -189,14 +227,53 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// The Keep Notes switch, or for a pass under way, how it was when the pass began.
+    private var keepsNotes: Bool {
+        if liveRegion != nil { return passKeepsNotes }
+        return (audioUnit?.kernel.getParameter(TracerParameterAddress.keepNotes.rawValue) ?? 1) >= 0.5
+    }
+
+    /// Where a live note that began at `start` and has reached `end` stops:
+    /// no later than the next stretch an earlier pass captured.
+    private func liveNoteEnd(_ end: Double, start: Double) -> Double {
+        guard passKeepsNotes, let next = regions.first(where: { $0.start > start }) else { return end }
+        return min(end, next.start)
+    }
+
+    /// Remembers that `region`'s audio was just replaced, for traces of earlier audio.
+    private func noteReplaced(_ region: RecordedRegion) {
+        replacedRegions = replacedRegions.suffix(15) + [(passNumber, region)]
+    }
+
+    /// The complete notes in a trace of audio that already exists.
+    private static func tracedNotes(from events: [TraceEvent]) -> [TracedNote] {
+        var started: [UInt32: TraceEvent] = [:]
+        var traced: [TracedNote] = []
+        for event in events {
+            switch EventKind(rawValue: event.kind) {
+            case .noteStart:
+                started[event.id] = event
+            case .noteEnd:
+                guard let start = started.removeValue(forKey: event.id),
+                      event.time - start.time >= TracedNote.minimumLength * 2 else { continue }
+                traced.append(TracedNote(sourceStart: start.time, sourceEnd: event.time,
+                                         center: event.value, velocity: Double(start.velocity) * 127))
+            default:
+                break
+            }
+        }
+        return traced
+    }
+
     /*
      Record mode traces hop by hop as you sing, so MIDI can go out live. Once
      the take ends it's traced again with all of it in view (PitchTrack.hpp),
      which finds the notes more accurately, and those notes and that pitch
-     curve replace the live ones, unless the live notes were edited first.
+     curve replace the live ones, except live notes edited first.
+     `captured` is what earlier passes had recorded, when this one kept their notes.
      */
-    private func retrace(_ region: RecordedRegion, replacing ids: Set<UUID>) {
-        guard let audioUnit, !ids.isEmpty else { return }
+    private func retrace(_ region: RecordedRegion, replacing ids: Set<UUID>, captured: [RecordedRegion]) {
+        guard let audioUnit, !ids.isEmpty || !captured.isEmpty else { return }
         let sampleRate = audioUnit.kernel.sampleRate()
         let hop = Int64(audioUnit.kernel.hopSize())
         let first = Int64((region.start * sampleRate).rounded(.down)) / hop * hop
@@ -207,11 +284,17 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         let liveNotes = notes.filter { ids.contains($0.id) }
 
         let options = traceOptions()
+        let pass = passNumber
+        let recording = recordingNumber
+        pendingTraces[pass] = region
         Task { @MainActor [weak self] in
             let take = await Task.detached(priority: .userInitiated) { [options] in
                 AudioImport.trace(samples, sampleRate: sampleRate, startSample: first, options: options)
             }.value
-            self?.apply(take, replacing: liveNotes)
+            guard let self, self.recordingNumber == recording else { return }
+            self.pendingTraces[pass] = nil
+            self.needsPublish = true
+            self.apply(take, pass: pass, replacing: liveNotes, captured: captured)
         }
     }
 
@@ -236,8 +319,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
      whole-take tracer would find, which then only appeared when the take
      ended. While capturing, the last few seconds are traced again every
      second and a half, off the main thread, and any complete note found
-     where the live tracer has nothing is added. The end-of-take re-trace
-     still replaces them all.
+     where there is nothing yet is added. The end-of-take re-trace still
+     replaces them all.
      */
     private func fillGaps() {
         guard let audioUnit, let live = liveRegion, !gapFillRunning else { return }
@@ -268,86 +351,72 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
 
     private func addMissedNotes(from take: AudioImport.Take, takeStart: Double, before end: Double) {
         guard let live = liveRegion, live.start == takeStart else { return }  // that take has ended
-        var started: [UInt32: TraceEvent] = [:]
-        var added = false
-        for event in take.events {
-            switch EventKind(rawValue: event.kind) {
-            case .noteStart:
-                started[event.id] = event
-            case .noteEnd:
-                guard let start = started.removeValue(forKey: event.id), event.time < end,
-                      event.time - start.time >= TracedNote.minimumLength * 2 else { continue }
-                // Skip it if any note already covers part of it.
-                if notes.contains(where: { $0.start < event.time && $0.end > start.time }) { continue }
-                var note = TracedNote(sourceStart: start.time, sourceEnd: event.time,
-                                      center: event.value, velocity: Double(start.velocity) * 127)
-                note.pitch = event.value.rounded()
-                segmentNotes.insert(note.id)
-                notes.append(note)
-                added = true
-            default:
-                break
-            }
+        // An ended pass still being traced will add its own notes.
+        let taken = RecordedRegion.merged(notes.sungRegions() + deletedRegions + pendingTraces.values)
+        let missed = Self.tracedNotes(from: take.events).filter { note in
+            note.sourceEnd < end && !taken.contains { $0.start < note.sourceEnd && $0.end > note.sourceStart }
         }
-        if added { needsPublish = true }
+        guard !missed.isEmpty else { return }
+        segmentNotes.formUnion(missed.map(\.id))
+        unfiledNotes.formUnion(missed.map(\.id))
+        notes += missed
     }
 
     /*
-     In a loop the next pass has already started over this take's beginning by
-     the time its trace is ready. That part belongs to the new pass, so only
-     the rest of the take is replaced; it stays if you stop partway through.
+     Swaps an ended pass's live notes for the ones its whole-take trace found.
+     Notes that were already there, and live notes edited since, stay as they
+     are; the trace only fills in around them. In a loop with Keep Notes off
+     the next pass has already started over this one's beginning, and that
+     part belongs to the new pass, so it's left alone too.
      */
     @MainActor
-    private func apply(_ take: AudioImport.Take, replacing liveNotes: [TracedNote]) {
+    private func apply(_ take: AudioImport.Take, pass: Int, replacing liveNotes: [TracedNote],
+                       captured: [RecordedRegion]) {
         guard let audioUnit else { return }
-        // The new pass, plus what it records before the next poll.
-        let newPass = liveRegion.map { RecordedRegion(start: $0.start, end: $0.end + 0.25) }
-        func isKept(from start: Double, to end: Double) -> Bool {
-            guard let newPass else { return true }
-            return end <= newPass.start || start >= newPass.end
+        // Later passes that replaced audio, and what the one being recorded
+        // does before the next poll.
+        var replacedSince = replacedRegions.filter { $0.number > pass }.map(\.region)
+        if let live = liveRegion, !passKeepsNotes {
+            replacedSince.append(RecordedRegion(start: live.start, end: live.end + 0.25))
         }
-        let replaced = liveNotes.filter { isKept(from: $0.sourceStart, to: $0.sourceEnd) }
-        let ids = Set(replaced.map(\.id))
-        guard notes.filter({ ids.contains($0.id) }) == replaced else { return }
+        func isCurrent(from start: Double, to end: Double) -> Bool {
+            replacedSince.allSatisfy { end <= $0.start || start >= $0.end }
+        }
+        let traced = Self.tracedNotes(from: take.events)
         // If the whole-take tracer heard nothing the live one did, keep the live notes.
-        guard take.events.contains(where: { EventKind(rawValue: $0.kind) == .noteStart }) else { return }
-        loadCurve(of: take, into: audioUnit, where: isKept)
-        notes.removeAll { ids.contains($0.id) }
-        selection.subtract(ids)
-        curveCache = [:]
-        // handle() files new notes under the take being recorded; keep its
-        // lists as they are in case another take has started.
-        let recording = segmentNotes
-        let open = openNotes
-        openNotes = [:]
-        var started: [UInt32: TraceEvent] = [:]
-        for event in take.events {
-            switch EventKind(rawValue: event.kind) {
-            case .noteStart:
-                started[event.id] = event
-            case .noteEnd:
-                guard let start = started.removeValue(forKey: event.id),
-                      isKept(from: start.time, to: event.time) else { continue }
-                handle(start)
-                handle(event)
-            default:
-                break
-            }
+        guard !traced.isEmpty else { return }
+        let unedited = Dictionary(uniqueKeysWithValues: liveNotes.map { ($0.id, $0) })
+        let replaced = Set(notes.filter { unedited[$0.id] == $0 && isCurrent(from: $0.sourceStart, to: $0.sourceEnd) }
+            .map(\.id))
+        let staying = notes.filter { !replaced.contains($0.id) }
+        let taken = RecordedRegion.merged(staying.sungRegions() + deletedRegions)
+        let added = traced.compactMap { note in
+            isCurrent(from: note.sourceStart, to: note.sourceEnd)
+                ? [TracedNote].newPart(of: note, taken: taken, captured: captured) : nil
         }
-        segmentNotes = recording
-        openNotes = open
+        loadCurve(of: take, into: audioUnit) { start, end in
+            isCurrent(from: start, to: end) && !taken.contains { $0.start < end && $0.end > start }
+        }
+        curveCache = [:]
+        guard !added.isEmpty || !replaced.isEmpty else { return }
+        notes = staying + added
+        selection.subtract(replaced)
+        unfiledNotes.subtract(replaced)
+        removeFromHistory(replaced)
+        unfiledNotes.formUnion(added.map(\.id))
+        fileCapturedNotes()
     }
 
-    /// Loads the take's pitch curve, in runs of hops `isKept` allows.
+    /// Loads the take's pitch curve, in runs of hops `isAllowed` allows.
     private func loadCurve(of take: AudioImport.Take, into audioUnit: TracerAudioUnit,
-                           where isKept: (Double, Double) -> Bool) {
+                           where isAllowed: (Double, Double) -> Bool) {
         let hopSeconds = Double(audioUnit.kernel.hopSize()) / audioUnit.kernel.sampleRate()
         take.curve.withUnsafeBufferPointer { buffer in
             guard let base = buffer.baseAddress else { return }
             var runStart: Int?
             for index in 0...buffer.count {
                 let time = Double(take.firstHop + Int64(index)) * hopSeconds
-                if index < buffer.count && isKept(time, time + hopSeconds) {
+                if index < buffer.count && isAllowed(time, time + hopSeconds) {
                     if runStart == nil { runStart = index }
                 } else if let first = runStart {
                     audioUnit.kernel.loadCurve(take.firstHop + Int64(first), base + first, Int64(index - first))
@@ -357,16 +426,29 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Recording over audio replaces it, so notes sung there go.
-    private func replaceNotes(sungIn region: RecordedRegion) {
+    /// With Keep Notes off, recording over audio replaces it, so notes sung
+    /// there go. `lastEnd` is how far the pass had come when last asked.
+    private func replaceNotes(sungIn region: RecordedRegion, since lastEnd: Double) {
+        if region.end > lastEnd {
+            deletedRegions = RecordedRegion.subtracting([RecordedRegion(start: lastEnd, end: region.end)], from: deletedRegions)
+        }
         let kept = notes.removingNotes(sungIn: region, keeping: segmentNotes)
         if kept.count != notes.count {
             notes = kept
         }
     }
 
+    /// What Capture mustn't record over: where notes were sung (with room for
+    /// their edges), where deleted ones were, and passes still being traced.
+    private func keptRegions() -> [RecordedRegion] {
+        let kept = notes.filter { !segmentNotes.contains($0.id) }.sungRegions(padding: 0.02)
+        return RecordedRegion.intersection(RecordedRegion.merged(kept + deletedRegions + pendingTraces.values), regions)
+    }
+
     private func publish() {
         needsPublish = false
+        let keeping = keepsNotes
+        publishedKeepNotes = keeping
         var allRegions = regions
         if let liveRegion { allRegions.append(liveRegion) }
         // Drawn curves go in one shared array that the notes index into.
@@ -381,18 +463,23 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             return data
         }
         let regionData = allRegions.map(\.data)
+        let keptData = keeping ? keptRegions().map(\.data) : []
         noteData.withUnsafeBufferPointer { notePointer in
             regionData.withUnsafeBufferPointer { regionPointer in
                 drawn.withUnsafeBufferPointer { drawnPointer in
-                    audioUnit?.kernel.publishEdits(notePointer.baseAddress, Int32(notePointer.count),
-                                                   regionPointer.baseAddress, Int32(regionPointer.count),
-                                                   drawnPointer.baseAddress, Int32(drawnPointer.count))
+                    keptData.withUnsafeBufferPointer { keptPointer in
+                        audioUnit?.kernel.publishEdits(notePointer.baseAddress, Int32(notePointer.count),
+                                                       regionPointer.baseAddress, Int32(regionPointer.count),
+                                                       drawnPointer.baseAddress, Int32(drawnPointer.count),
+                                                       keptPointer.baseAddress, Int32(keptPointer.count))
+                    }
                 }
             }
         }
         saveLock.lock()
         savedNotes = notes
         savedRegions = RecordedRegion.merged(allRegions)
+        savedDeletedRegions = deletedRegions
         saveLock.unlock()
     }
 
@@ -408,6 +495,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
      share one checkpoint.
      */
     func checkpoint(coalescing key: String? = nil) {
+        fileCapturedNotes()
         let now = CACurrentMediaTime()
         if let key, let last = lastCheckpoint, last.key == key, now - last.time < 1 {
             lastCheckpoint = (key, now)
@@ -422,12 +510,14 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     }
 
     func undo() {
+        fileCapturedNotes()
         guard let previous = undoStack.popLast() else { return }
         redoStack.append(notes)
         restoreNotes(previous)
     }
 
     func redo() {
+        fileCapturedNotes()
         guard let next = redoStack.popLast() else { return }
         undoStack.append(notes)
         restoreNotes(next)
@@ -435,12 +525,35 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
 
     private func restoreNotes(_ restored: [TracedNote]) {
         lastCheckpoint = nil
-        notes = restored
-        selection = selection.intersection(restored.map(\.id))
+        // Notes being sung right now aren't the history's to change.
+        let open = Set(openNotes.values)
+        notes = restored.filter { !open.contains($0.id) } + notes.filter { open.contains($0.id) }
+        selection = selection.intersection(notes.map(\.id))
     }
 
-    /// Recording, importing audio, clearing or loading a session changes the
-    /// audio the notes play, so older note lists can't come back.
+    /*
+     Capturing isn't an edit, so undoing one mustn't take captured notes away.
+     This adds the finished ones to every remembered note list, before the
+     history is next used.
+     */
+    private func fileCapturedNotes() {
+        let open = Set(openNotes.values)
+        let finished = notes.filter { unfiledNotes.contains($0.id) && !open.contains($0.id) }
+        unfiledNotes.formIntersection(open)
+        guard !finished.isEmpty else { return }
+        removeFromHistory(Set(finished.map(\.id)))
+        undoStack = undoStack.map { $0 + finished }
+        redoStack = redoStack.map { $0 + finished }
+    }
+
+    private func removeFromHistory(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        undoStack = undoStack.map { $0.filter { !ids.contains($0.id) } }
+        redoStack = redoStack.map { $0.filter { !ids.contains($0.id) } }
+    }
+
+    /// Recording with Keep Notes off, importing audio, clearing or loading a
+    /// session changes the audio the notes play, so older note lists can't come back.
     private func clearHistory() {
         undoStack = []
         redoStack = []
@@ -472,6 +585,9 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     func deleteSelected() {
         guard !selection.isEmpty else { return }
         checkpoint()
+        let recorded = RecordedRegion.merged(regions + (liveRegion.map { [$0] } ?? []))
+        deletedRegions = RecordedRegion.merged(
+            deletedRegions + RecordedRegion.intersection(selectedNotes.sungRegions(), recorded))
         notes.removeAll { selection.contains($0.id) }
         selection = []
     }
@@ -622,16 +738,12 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
                 audioUnit.kernel.loadCurve(take.firstHop, buffer.baseAddress, Int64(buffer.count))
             }
             regions = RecordedRegion.merged(regions + [region])
+            deletedRegions = RecordedRegion.subtracting([region], from: deletedRegions)
+            passNumber += 1
+            noteReplaced(region)
         }
         curveCache = [:]
-        // Only the notes: the region was handled above.
-        for event in take.events {
-            let kind = EventKind(rawValue: event.kind)
-            if kind == .noteStart || kind == .noteEnd {
-                handle(event)
-            }
-        }
-        segmentNotes = []
+        notes += Self.tracedNotes(from: take.events)
         selection = []
     }
 
@@ -649,6 +761,17 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         curveCache = [:]
         transport.droppedAudio = false
         clearHistory()
+        forgetCapture()
+    }
+
+    /// The recording was swapped or cleared: drops what's known about capturing the old one.
+    private func forgetCapture() {
+        recordingNumber += 1
+        pendingTraces = [:]
+        replacedRegions = []
+        deletedRegions = []
+        unfiledNotes = []
+        needsPublish = true
     }
 
     // MARK: - Pitch curves for drawing
@@ -813,6 +936,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         var notes: [TracedNote]
         var regions: [RecordedRegion]
         var takes: [Take]
+        /// Where deleted notes were sung; missing from sessions saved before Keep Notes.
+        var deletedRegions: [RecordedRegion]?
     }
 
     /// The notes, regions and recorded audio as plugin-state data. Safe on any thread.
@@ -821,6 +946,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         saveLock.lock()
         let notes = savedNotes
         let regions = savedRegions
+        let deleted = savedDeletedRegions
         let pending = pendingSession
         saveLock.unlock()
         // A session restored before the host started audio hasn't been loaded yet.
@@ -846,7 +972,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
                         curve: curve.withUnsafeBufferPointer { Data(buffer: $0) })
         }
 
-        let session = Session(sampleRate: sampleRate, notes: notes, regions: regions, takes: takes)
+        let session = Session(sampleRate: sampleRate, notes: notes, regions: regions, takes: takes,
+                              deletedRegions: deleted)
         return try? PropertyListEncoder().encode(session)
     }
 
@@ -896,6 +1023,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             self.regions = session.regions
             self.notes = session.notes
             self.clearHistory()
+            self.forgetCapture()
+            self.deletedRegions = session.deletedRegions ?? []
             self.publish()
         }
     }
