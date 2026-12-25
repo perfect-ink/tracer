@@ -79,7 +79,11 @@ struct PianoRollView: View {
     /// the later of the last note's end and the capture head.
     private var capturedSpan: (start: Double, end: Double, pitch: Double)? {
         guard let live = editor.liveRegion else { return nil }
-        let taken = editor.notes.filter { $0.end > live.start }
+        // A loop captures the same stretch again: fit the whole pass from the
+        // start, so the zoom doesn't restart each time round. Notes captured
+        // elsewhere in the song don't count.
+        let last = editor.regions.filter { $0.start <= live.end && $0.end >= live.end }.map(\.end).max() ?? live.end
+        let taken = editor.notes.filter { $0.end > live.start && $0.start < last }
         guard let start = taken.map(\.start).min() else { return nil }
         let end = max(live.end, taken.map(\.end).max() ?? live.end)
         let pitches = taken.map(\.pitch)
