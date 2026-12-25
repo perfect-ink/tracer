@@ -32,11 +32,15 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     @Published private(set) var takeCorrection = NoteCorrection.asSung {
         didSet { needsPublish = true }
     }
+    /// The whole take's gain, set like `takeCorrection`.
+    @Published private(set) var takeGainDb = 0.0 {
+        didSet { needsPublish = true }
+    }
     /// The key Live mode's Auto scale has settled on, or nil before it has.
     @Published private(set) var liveAutoKey: (tonic: Int, minor: Bool)?
-    /// Earlier note lists to go back to, newest last, and ones undone.
-    @Published private(set) var undoStack: [[TracedNote]] = []
-    @Published private(set) var redoStack: [[TracedNote]] = []
+    /// Earlier states to go back to, newest last, and ones undone.
+    @Published private var undoStack: [EditState] = []
+    @Published private var redoStack: [EditState] = []
     /// The region being recorded right now, growing with the record head.
     @Published private(set) var liveRegion: RecordedRegion?
     /// Notes are being found again after a Note Detection change, and it's taking a moment.
@@ -79,7 +83,9 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
 
     // Note Detection changes; see `findNotesAgain()`.
     private var detectionChanged = false
-    /// When the search under way began.
+    private var isSearching = false
+    /// When searching began. Searches that follow on from each other, as a
+    /// knob keeps turning, count as one.
     private var findingSince: CFTimeInterval?
 
     // A copy of the model for saving from any thread.
@@ -88,6 +94,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private var savedRegions: [RecordedRegion] = []
     private var savedDeletedRegions: [RecordedRegion] = []
     private var savedCorrection = NoteCorrection.asSung
+    private var savedGainDb = 0.0
     /// A session the host restored before audio started; see `restore(from:)`.
     private var pendingSession: Data?
 
@@ -156,7 +163,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         }
         fillGaps()
         updateHostMeter()
-        if detectionChanged, findingSince == nil, liveRegion == nil, pendingTraces.isEmpty {
+        if detectionChanged, !isSearching, liveRegion == nil, pendingTraces.isEmpty {
             findNotesAgain()
         }
         let slow = findingSince.map { CACurrentMediaTime() - $0 > 0.3 } ?? false
@@ -223,9 +230,9 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             // Where an earlier pass has been, its notes stay. Anything new
             // there is added by fillGaps() and the trace after the pass.
             if passKeepsNotes, regions.contains(where: { $0.start <= event.time && event.time < $0.end }) { return }
-            let note = TracedNote(sourceStart: event.time, sourceEnd: event.time + TracedNote.minimumLength,
-                                  center: event.value, velocity: Double(event.velocity) * 127)
-                .corrected(by: takeCorrection)
+            let note = editState.withTakeSettings(
+                TracedNote(sourceStart: event.time, sourceEnd: event.time + TracedNote.minimumLength,
+                           center: event.value, velocity: Double(event.velocity) * 127))
             openNotes[event.id] = note.id
             segmentNotes.insert(note.id)
             unfiledNotes.insert(note.id)
@@ -346,20 +353,26 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         detectionChanged = false
         guard let audioUnit else { return }
         let takes = regions.compactMap { capturedAudio(in: $0) }
-        guard !takes.isEmpty else { return }
+        guard !takes.isEmpty else {
+            findingSince = nil
+            return
+        }
         let sampleRate = audioUnit.kernel.sampleRate()
         let options = traceOptions()
         let pass = passNumber
         let recording = recordingNumber
-        findingSince = CACurrentMediaTime()
+        isSearching = true
+        if findingSince == nil { findingSince = CACurrentMediaTime() }
         Task { @MainActor [weak self] in
             let traced = await Task.detached(priority: .userInitiated) { [options] in
                 takes.map { AudioImport.trace($0.samples, sampleRate: sampleRate, startSample: $0.first, options: options) }
             }.value
             guard let self else { return }
-            self.findingSince = nil
+            self.isSearching = false
+            if !self.detectionChanged { self.findingSince = nil }
             guard self.recordingNumber == recording else { return }
             guard self.passNumber == pass else {
+                self.findingSince = nil
                 self.detectionChanged = true  // more was captured meanwhile
                 return
             }
@@ -367,41 +380,14 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /*
-     Swaps the notes nobody has edited for newly found ones. Edited notes stay
-     as they are, deleted ones stay deleted, and new notes only fill in around
-     both. A note that comes out the same stays the same note, so it keeps its
-     place in the selection.
-     */
+    /// Swaps the notes nobody has edited for newly found ones. Like capturing,
+    /// this isn't an edit, so every state in the undo history gets them too.
     @MainActor
     private func replaceUneditedNotes(with takes: [AudioImport.Take], shortest: Double) {
         guard let audioUnit else { return }
-        // Gain set for the whole take isn't an edit to a note either.
-        let gain = notes.first.map(\.gainDb) ?? 0
-        let takeGain = notes.allSatisfy { $0.gainDb == gain } ? gain : 0
-        func isReplaceable(_ note: TracedNote) -> Bool {
-            note.isUnedited(wholeTake: takeCorrection, gainDb: takeGain) && regions.contains {
-                $0.start - 0.05 <= note.sourceStart && note.sourceEnd <= $0.end + 0.05
-            }
-        }
-        let old = notes.filter(isReplaceable)
-        let staying = notes.filter { !isReplaceable($0) }
-        // Notes that undo brought back aren't deleted any more.
-        deletedRegions = RecordedRegion.subtracting(old.sungRegions(), from: deletedRegions)
-        let taken = RecordedRegion.merged(staying.sungRegions() + deletedRegions)
-
-        func key(_ note: TracedNote) -> [Int] {
-            [note.sourceStart * 1000, note.sourceEnd * 1000, note.center * 100].map { Int($0.rounded()) }
-        }
-        let known = Dictionary(old.map { (key($0), $0) }, uniquingKeysWith: { first, _ in first })
+        fileCapturedNotes()
         let found = takes.flatMap { Self.tracedNotes(from: $0.events) }
-            .flatMap { [TracedNote].freeParts(of: $0, taken: taken, shortest: shortest) }
-            .map { note -> TracedNote in
-                if let same = known[key(note)] { return same }
-                var new = note.corrected(by: takeCorrection)
-                new.gainDb = takeGain
-                return new
-            }
+        let (state, taken) = editState.replacingUneditedNotes(with: found, in: regions, shortest: shortest)
         for take in takes {
             loadCurve(of: take, into: audioUnit) { start, end in
                 !taken.contains { $0.start < end && $0.end > start }
@@ -410,16 +396,12 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         curveCache = [:]
         needsPublish = true
 
-        let oldIDs = Set(old.map(\.id)), foundIDs = Set(found.map(\.id))
-        let gone = oldIDs.subtracting(foundIDs), added = foundIDs.subtracting(oldIDs)
-        guard !gone.isEmpty || !added.isEmpty else { return }
-        notes = staying + found
-        selection.subtract(gone)
-        // Like capturing, this isn't an edit, so the undo history gets the new notes too.
-        unfiledNotes.subtract(gone)
-        removeFromHistory(gone)
-        unfiledNotes.formUnion(added)
-        fileCapturedNotes()
+        changeHistory { $0 = $0.replacingUneditedNotes(with: found, in: regions, shortest: shortest).state }
+        deletedRegions = state.deletedRegions
+        let ids = Set(state.notes.map(\.id))
+        guard ids != Set(notes.map(\.id)) else { return }
+        notes = state.notes
+        selection.formIntersection(ids)
     }
 
     /// The live tracer's settings, for tracing captured audio again.
@@ -486,7 +468,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         guard !missed.isEmpty else { return }
         segmentNotes.formUnion(missed.map(\.id))
         unfiledNotes.formUnion(missed.map(\.id))
-        notes += missed.map { $0.corrected(by: takeCorrection) }
+        notes += missed.map(editState.withTakeSettings)
     }
 
     /*
@@ -514,8 +496,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         guard !traced.isEmpty else { return }
         let unedited = Dictionary(uniqueKeysWithValues: liveNotes.map { ($0.id, $0) })
         let replaced = Set(notes.filter { note in
-            // Choosing a Character for the whole take isn't an edit to the note.
-            guard let live = unedited[note.id], note == live || note == live.corrected(by: takeCorrection) else { return false }
+            // Choosing a Character or Gain for the whole take isn't an edit to the note.
+            guard let live = unedited[note.id], note == live || note == editState.withTakeSettings(live) else { return false }
             return isCurrent(from: note.sourceStart, to: note.sourceEnd)
         }.map(\.id))
         var staying = notes.filter { !replaced.contains($0.id) }
@@ -525,7 +507,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         let added = traced.compactMap { note in
             isCurrent(from: note.sourceStart, to: note.sourceEnd)
                 ? [TracedNote].newPart(of: note, taken: nowTaken, captured: captured) : nil
-        }.map { $0.corrected(by: takeCorrection) }
+        }.map(editState.withTakeSettings)
         loadCurve(of: take, into: audioUnit) { start, end in
             isCurrent(from: start, to: end) && !taken.contains { $0.start < end && $0.end > start }
         }
@@ -563,7 +545,9 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     /// there go. `lastEnd` is how far the pass had come when last asked.
     private func replaceNotes(sungIn region: RecordedRegion, since lastEnd: Double) {
         if region.end > lastEnd {
-            deletedRegions = RecordedRegion.subtracting([RecordedRegion(start: lastEnd, end: region.end)], from: deletedRegions)
+            let replaced = [RecordedRegion(start: lastEnd, end: region.end)]
+            deletedRegions = RecordedRegion.subtracting(replaced, from: deletedRegions)
+            changeHistory { $0.deletedRegions = RecordedRegion.subtracting(replaced, from: $0.deletedRegions) }
         }
         let kept = notes.removingNotes(sungIn: region, keeping: segmentNotes)
         if kept.count != notes.count {
@@ -614,6 +598,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         savedRegions = RecordedRegion.merged(allRegions)
         savedDeletedRegions = deletedRegions
         savedCorrection = takeCorrection
+        savedGainDb = takeGainDb
         saveLock.unlock()
     }
 
@@ -622,8 +607,12 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
 
+    private var editState: EditState {
+        EditState(notes: notes, deletedRegions: deletedRegions, takeCorrection: takeCorrection, takeGainDb: takeGainDb)
+    }
+
     /*
-     Remembers the notes as they are now, before an edit. A gesture or
+     Remembers everything as it is now, before an edit. A gesture or
      command calls this once at its start; changes with the same
      `coalescing` key less than a second apart (one knob being turned)
      share one checkpoint.
@@ -636,7 +625,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             return
         }
         lastCheckpoint = key.map { ($0, now) }
-        undoStack.append(notes)
+        undoStack.append(editState)
         if undoStack.count > Self.undoLimit {
             undoStack.removeFirst()
         }
@@ -646,31 +635,32 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     func undo() {
         fileCapturedNotes()
         guard let previous = undoStack.popLast() else { return }
-        redoStack.append(notes)
-        restoreNotes(previous)
+        redoStack.append(editState)
+        restore(previous)
     }
 
     func redo() {
         fileCapturedNotes()
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(notes)
-        restoreNotes(next)
+        undoStack.append(editState)
+        restore(next)
     }
 
-    private func restoreNotes(_ restored: [TracedNote]) {
+    private func restore(_ state: EditState) {
         lastCheckpoint = nil
         // Notes being sung right now aren't the history's to change.
         let open = Set(openNotes.values)
-        notes = restored.filter { !open.contains($0.id) } + notes.filter { open.contains($0.id) }
+        notes = state.notes.filter { !open.contains($0.id) } + notes.filter { open.contains($0.id) }
         selection = selection.intersection(notes.map(\.id))
-        // Undoing a Character or knob change to the whole take undoes it here too.
-        if let shared = notes.sharedCorrection { takeCorrection = shared }
+        deletedRegions = state.deletedRegions
+        takeCorrection = state.takeCorrection
+        takeGainDb = state.takeGainDb
     }
 
     /*
      Capturing isn't an edit, so undoing one mustn't take captured notes away.
-     This adds the finished ones to every remembered note list, before the
-     history is next used.
+     This adds the finished ones to every remembered state, except where
+     that state has deleted them, before the history is next used.
      */
     private func fileCapturedNotes() {
         let open = Set(openNotes.values)
@@ -678,14 +668,26 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         unfiledNotes.formIntersection(open)
         guard !finished.isEmpty else { return }
         removeFromHistory(Set(finished.map(\.id)))
-        undoStack = undoStack.map { $0 + finished }
-        redoStack = redoStack.map { $0 + finished }
+        let now = editState
+        changeHistory { $0.file(finished, from: now) }
     }
 
     private func removeFromHistory(_ ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
-        undoStack = undoStack.map { $0.filter { !ids.contains($0.id) } }
-        redoStack = redoStack.map { $0.filter { !ids.contains($0.id) } }
+        changeHistory { state in state.notes.removeAll { ids.contains($0.id) } }
+    }
+
+    /// Changes every remembered state, for what isn't an edit.
+    private func changeHistory(_ change: (inout EditState) -> Void) {
+        func changed(_ states: [EditState]) -> [EditState] {
+            states.map { state in
+                var state = state
+                change(&state)
+                return state
+            }
+        }
+        if !undoStack.isEmpty { undoStack = changed(undoStack) }
+        if !redoStack.isEmpty { redoStack = changed(redoStack) }
     }
 
     /// Recording with Keep Notes off, importing audio, clearing or loading a
@@ -706,6 +708,11 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// A made-up note with the whole take's settings, for the knobs to show and change.
+    var takeStandIn: TracedNote {
+        editState.withTakeSettings(TracedNote(sourceStart: 0, sourceEnd: 1, center: 60))
+    }
+
     /// Applies `change` to every selected note, or with none selected to the
     /// whole take, including notes captured later.
     /// `coalescing` names the control, so a continuous turn is one undo step.
@@ -713,9 +720,10 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         checkpoint(coalescing: key)
         let all = selection.isEmpty
         if all {
-            var standIn = TracedNote(sourceStart: 0, sourceEnd: 1, center: 60).corrected(by: takeCorrection)
+            var standIn = takeStandIn
             change(&standIn)
             takeCorrection = standIn.correction
+            takeGainDb = standIn.gainDb
         }
         notes = notes.map { note in
             guard all || selection.contains(note.id) else { return note }
@@ -887,7 +895,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             noteReplaced(region)
         }
         curveCache = [:]
-        notes += Self.tracedNotes(from: take.events).map { $0.corrected(by: takeCorrection) }
+        notes += Self.tracedNotes(from: take.events).map(editState.withTakeSettings)
         selection = []
     }
 
@@ -1082,6 +1090,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         var deletedRegions: [RecordedRegion]?
         /// Missing from sessions saved before Character was remembered.
         var takeCorrection: NoteCorrection?
+        /// Missing from sessions saved before Gain was remembered for the take.
+        var takeGainDb: Double?
     }
 
     /// The notes, regions and recorded audio as plugin-state data. Safe on any thread.
@@ -1092,6 +1102,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         let regions = savedRegions
         let deleted = savedDeletedRegions
         let correction = savedCorrection
+        let gainDb = savedGainDb
         let pending = pendingSession
         saveLock.unlock()
         // A session restored before the host started audio hasn't been loaded yet.
@@ -1118,7 +1129,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         }
 
         let session = Session(sampleRate: sampleRate, notes: notes, regions: regions, takes: takes,
-                              deletedRegions: deleted, takeCorrection: correction)
+                              deletedRegions: deleted, takeCorrection: correction, takeGainDb: gainDb)
         return try? PropertyListEncoder().encode(session)
     }
 
@@ -1171,6 +1182,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             self.forgetCapture()
             self.deletedRegions = session.deletedRegions ?? []
             self.takeCorrection = session.takeCorrection ?? session.notes.sharedCorrection ?? .asSung
+            self.takeGainDb = session.takeGainDb ?? session.notes.sharedGainDb ?? 0
             self.publish()
         }
     }

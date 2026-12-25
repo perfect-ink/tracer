@@ -354,6 +354,7 @@ extension Array where Element == TracedNote {
         if free == [whole] { return [note] }
         return free.filter { $0.end - $0.start >= shortest }.map { part in
             var result = note
+            result.id = UUID()
             result.sourceStart = part.start
             result.sourceEnd = part.end
             result.start = part.start
@@ -366,6 +367,12 @@ extension Array where Element == TracedNote {
     var sharedCorrection: NoteCorrection? {
         guard let first else { return nil }
         return allSatisfy { $0.correction == first.correction } ? first.correction : nil
+    }
+
+    /// The gain every note has, or nil when they differ or there are none.
+    var sharedGainDb: Double? {
+        guard let first else { return nil }
+        return allSatisfy { $0.gainDb == first.gainDb } ? first.gainDb : nil
     }
 
     /*

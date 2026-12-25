@@ -63,6 +63,7 @@ Tracer records a vocal on the host timeline, traces its notes, and lets the pers
 
 ## History
 
+- Fixed 2026-12-25: turning a Note Detection knob could bring back a deleted note after undo and redo, and one note with its own Gain, or undoing a whole-take Character, stopped every note following the knobs. Undo now puts back deleted stretches and whole-take settings along with the notes (`EditState`), and Gain for the whole take is remembered and given to notes captured later.
 - Written 2026-12-25: moving Live's playhead from the bar numbers. The script is tested against a stand-in for Live (`Tests/test_live_script.py`); the Swift side has not been built on a Mac, and none of it has been tried in Live.
 - Implemented 2026-12-25: Min Length, Note Split and Join Gaps, the two Note Detection groups, finding captured notes again as a knob turns, and listening with two windows (on synthetic singing, about 1 in 8 fewer mistakes than one). Bar numbers follow the host as soon as it says its tempo. Tested in `testNoteDetectionParameters`; the Swift side has not been built on a Mac yet.
 - Checked 2026-12-25 on a Mac in a test host, not yet in Live: Keep Notes, instant selection (about 6 ms after the button goes down), the piano keyboard, Character, Delete, Command-A and Command-Z. Tracer leaves the space bar for the host.

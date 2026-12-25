@@ -89,7 +89,11 @@ struct NoteDetectionView: View {
                         VoltaSegmentedControl("\(Self.title) settings",
                                               options: KnobGroup.allCases.map { VoltaOption($0.rawValue, value: $0) },
                                               selection: $shownGroup)
-                        knobs(shownGroup)
+                        // As tall as the taller group, so switching doesn't move the roll.
+                        ZStack(alignment: .topLeading) {
+                            knobs(.parameters).hidden()
+                            knobs(shownGroup)
+                        }
                     }
                 }
             }

@@ -15,12 +15,7 @@ struct NoteControlsView: View {
     private static let formant = KnobSpec(range: -12...12, defaultValue: 0, step: 0.5, unitSuffix: " st", showsSign: true)
 
     /// The note whose values the knobs show; for the whole take, a stand-in with its settings.
-    private var shown: TracedNote {
-        if let first = editor.selectedNotes.first { return first }
-        var note = TracedNote(sourceStart: 0, sourceEnd: 1, center: 60).corrected(by: editor.takeCorrection)
-        note.gainDb = editor.notes.first?.gainDb ?? 0
-        return note
-    }
+    private var shown: TracedNote { editor.selectedNotes.first ?? editor.takeStandIn }
 
     var body: some View {
         HStack(spacing: 16) {

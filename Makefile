@@ -38,11 +38,17 @@ build: generate ## Release build
 
 DSP_TESTS := $(BUILD_DIR)/tests/TracerDSPTests
 
-test: ## Run the DSP and Live script tests (no Xcode needed)
+test: ## Run the DSP, Live script and (on a Mac) undo history tests
 	@mkdir -p $(BUILD_DIR)/tests
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -ITracerExtension/DSP Tests/TracerDSPTests.cpp TracerExtension/DSP/PsolaRenderer.cpp TracerExtension/DSP/LiveCorrector.cpp TracerExtension/DSP/YinPitchDetector.cpp -o $(DSP_TESTS)
 	./$(DSP_TESTS)
 	python3 Tests/test_live_script.py
+ifeq ($(shell uname),Darwin)
+	swiftc -swift-version 5 -cxx-interoperability-mode=default -Xcc -std=c++20 -import-objc-header TracerExtension/DSP/EditModel.hpp \
+		TracerExtension/Editor/TracedNote.swift TracerExtension/Editor/NoteCorrection.swift TracerExtension/Editor/EditState.swift \
+		Tests/EditStateTests.swift -parse-as-library -o $(BUILD_DIR)/tests/EditStateTests
+	./$(BUILD_DIR)/tests/EditStateTests
+endif
 
 clean: ## Remove build/
 	rm -rf $(BUILD_DIR)
