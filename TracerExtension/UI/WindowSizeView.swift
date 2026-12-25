@@ -35,7 +35,7 @@ enum WindowSize: String, CaseIterable {
     }
 
     /// The sizes that fit on a screen, with room for the host's title bar.
-    static func fitting(_ screen: NSScreen?) -> [WindowSize] {
+    @MainActor static func fitting(_ screen: NSScreen?) -> [WindowSize] {
         guard let room = screen?.visibleFrame.size else { return allCases }
         return allCases.filter { $0 == .small || ($0.size.width <= room.width && $0.size.height + 40 <= room.height) }
     }

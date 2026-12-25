@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudioKit
 
 public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
     // C++ Objects
