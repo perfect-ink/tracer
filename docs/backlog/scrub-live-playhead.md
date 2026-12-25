@@ -30,9 +30,10 @@ Dragging along Tracer's bar ruler moves Ableton Live's playhead, and clicking th
 
 ## Unverified
 
-The code is written (`LiveLink.swift`, `LiveScript/Tracer/__init__.py`). Still to check:
+The code is written (`LiveLink.swift`, `LiveScript/Tracer/__init__.py`) and passes in a test host on a Mac, including the MIDI ports from the sandboxed plugin and two Tracers sharing one. Still to check, in Live, after `make live-script` and turning the script on (ask first):
 
-- It builds on a Mac, and the virtual MIDI input that hears the script's answer works from the extension's sandbox. Only the output has been tried.
-- In Live, after `make live-script` and turning the script on (ask first): the ruler reacts, the playhead lands on the right beat while stopped and playing, the space bar then starts from there, and dragging is smooth.
+- The ruler reacts, the playhead lands on the right beat while stopped and playing, the space bar then starts from there, and dragging is smooth.
 - Live finds the port again when Tracer loads after Live has started, and when the set is reopened.
-- With two Tracers in a set, both rulers work. If Live runs each in its own process, there are two ports with one name and only one is connected.
+- Live reopens its MIDI devices when the port first appears, as Tracer's window opens, and turns on Track input for it. Check that this doesn't interrupt playback, and that Tracer asking for the script once a second doesn't bother Live.
+
+A click sends its position twice, which is harmless.
