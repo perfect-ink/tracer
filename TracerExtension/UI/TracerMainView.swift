@@ -87,7 +87,7 @@ struct TracerMainView: View {
     }
 
     /// What the full toolbar needs, with room for "Capturing".
-    private static let fullToolbarWidth: CGFloat = 960
+    private static let fullToolbarWidth: CGFloat = 1010
 
     private func toolbarContent(compact: Bool) -> some View {
         HStack(spacing: 8) {
@@ -96,7 +96,7 @@ struct TracerMainView: View {
             ModePicker(param: parameterTree.global.mode)
                 .labelStyle(compact ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
             RecordingStatus(transport: editor.transport)
-            Spacer(minLength: 8)
+            Spacer(minLength: 0)
             iconButton("arrow.uturn.backward", help: "Undo") { editor.undo() }
                 .keyboardShortcut("z", modifiers: .command)
                 .disabled(!editor.canUndo)

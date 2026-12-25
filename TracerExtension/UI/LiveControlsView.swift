@@ -26,9 +26,6 @@ struct LiveControlsView: View {
                 HStack(spacing: 8) {
                     KeyScaleControls(parameterTree: parameterTree, editor: editor, showsNotes: false)
                     LiveCharacterMenu(retuneSpeed: live.retuneSpeed, humanize: live.humanize, formant: live.formant)
-                    ParameterToggle(param: live.lowLatency)
-                        .toggleStyle(.voltaSwitch)
-                        .help("For singing through on stage: 5 ms behind instead of 32. The first moment of each note comes out as sung")
                 }
                 HStack(spacing: 12) {
                     ScaleNoteRow(parameterTree: parameterTree, editor: editor)

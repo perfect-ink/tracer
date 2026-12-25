@@ -14,8 +14,13 @@ struct LiveView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 20) {
                 LiveToggle(mode: parameterTree.global.mode, editorMode: editorMode)
+                    .fixedSize()
+                ParameterToggle(param: parameterTree.live.lowLatency)
+                    .toggleStyle(.voltaSwitch)
+                    .fixedSize()
+                    .help("For singing through on stage: 5 ms behind instead of 32. The first moment of each note comes out as sung")
                 Spacer()
             }
             .padding(.horizontal, 16)

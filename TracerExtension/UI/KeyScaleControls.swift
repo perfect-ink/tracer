@@ -55,6 +55,7 @@ struct KeyScaleControls: View {
             KeyNameText(scale: scale, scaleNotes: scaleNotes, editor: editor)
             if !editor.notes.isEmpty {
                 Button("Detect") { detectKey() }
+                    .fixedSize()
                     .help("Set the key and scale from the traced notes")
             }
         }

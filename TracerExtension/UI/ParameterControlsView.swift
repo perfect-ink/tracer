@@ -48,7 +48,7 @@ struct NoteDetectionView: View {
     @State private var shownGroup = KnobGroup.parameters
     @State private var fitsBothGroups = false
     /// What both groups need side by side.
-    private static let bothGroupsWidth: CGFloat = 780
+    private static let bothGroupsWidth: CGFloat = 830
     @Environment(\.voltaPalette) private var palette
 
     var body: some View {
@@ -88,6 +88,8 @@ struct NoteDetectionView: View {
                             }
                         }
                     }
+                    // A stack would offer both groups the same width, squeezing the wider one.
+                    .fixedSize()
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         VoltaSegmentedControl("\(Self.title) settings",
