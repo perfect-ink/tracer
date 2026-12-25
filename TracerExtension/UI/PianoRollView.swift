@@ -70,8 +70,12 @@ struct PianoRollView: View {
                     .background {
                         PlayheadFollower(transport: editor.transport, layout: layout,
                                          viewportWidth: viewport.size.width) { seconds in
-                            follow(seconds: seconds)
+                            // While capturing, the fit below takes over once a note arrives.
+                            if capturedSpan == nil { follow(seconds: seconds) }
                         }
+                    }
+                    .onChange(of: editor.liveRegion?.end) { _, _ in
+                        fitCapture(viewportWidth: viewport.size.width)
                     }
             }
         }
@@ -80,6 +84,38 @@ struct PianoRollView: View {
             if !isEmpty, !editor.transport.isMoving, let first = editor.notes.min(by: { $0.start < $1.start }) {
                 follow(seconds: max(0, first.start - 0.5))
             }
+        }
+    }
+
+    /// The notes of the take being captured, from the first note's start to
+    /// the later of the last note's end and the capture head.
+    private var capturedSpan: (start: Double, end: Double, pitch: Double)? {
+        guard let live = editor.liveRegion else { return nil }
+        let taken = editor.notes.filter { $0.end > live.start }
+        guard let start = taken.map(\.start).min() else { return nil }
+        let end = max(live.end, taken.map(\.end).max() ?? live.end)
+        let pitches = taken.map(\.pitch)
+        let middle = ((pitches.min() ?? 60) + (pitches.max() ?? 60)) / 2
+        return (start, end, middle)
+    }
+
+    /// While capturing, keeps everything from the first captured note to the
+    /// latest one in view: it starts at the first note and zooms out as the
+    /// take grows (never past the zoom limits).
+    private func fitCapture(viewportWidth: CGFloat) {
+        guard let span = capturedSpan, viewportWidth > 0 else { return }
+        let margin = 0.25
+        let seconds = max(2, span.end - span.start) + margin * 2
+        let fitted = min(240, max(20, (viewportWidth - 24) / CGFloat(seconds)))
+        var scale = pointsPerSecond
+        if abs(fitted - scale) > scale * 0.02 {
+            scale = fitted
+            pointsPerSecond = fitted
+        }
+        let point = CGPoint(x: max(0.5, CGFloat(max(0, span.start - margin)) * scale),
+                            y: layout.y(span.pitch) + PianoRollLayout.rowHeight / 2)
+        if followPoint.map({ abs($0.x - point.x) > 1 || abs($0.y - point.y) > PianoRollLayout.rowHeight * 2 }) ?? true {
+            followPoint = point
         }
     }
 
