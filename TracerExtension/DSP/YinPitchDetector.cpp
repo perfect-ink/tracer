@@ -66,6 +66,27 @@ void YinPitchDetector::refine(int tau, double& refinedTau, double& minValue) con
     }
 }
 
+int YinPitchDetector::withoutOctaveError(int tau) const {
+    // Refined, since a high note's narrow dip can fall between samples.
+    double lag = 0.0, dip = 0.0;
+    refine(tau, lag, dip);
+    for (int multiple = 2; multiple <= 3; ++multiple) {
+        const int middle = (int)std::lround(lag * multiple);
+        const int lo = middle - tau / 8;
+        const int hi = std::min(middle + tau / 8, mMaxLag - 1);
+        if (middle > hi) {
+            break;
+        }
+        const auto deepest = (int)(std::min_element(mCmndf.begin() + lo, mCmndf.begin() + hi + 1) - mCmndf.begin());
+        double longerLag = 0.0, longerDip = 0.0;
+        refine(deepest, longerLag, longerDip);
+        if (longerDip < dip * kOctaveDepth && dip - longerDip > kOctaveMargin) {
+            return deepest;
+        }
+    }
+    return tau;
+}
+
 int YinPitchDetector::candidates(const float* window, PitchCandidate* out, int maxCount) {
     if (mMaxLag < 3 || mWindowSize <= 0 || maxCount <= 0) {
         return 0;
@@ -104,7 +125,7 @@ PitchEstimate YinPitchDetector::analyze(const float* window) {
             while (tau + 1 < mMaxLag && mCmndf[tau + 1] < mCmndf[tau]) {
                 ++tau;
             }
-            tauEstimate = tau;
+            tauEstimate = withoutOctaveError(tau);
             break;
         }
     }

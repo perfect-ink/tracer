@@ -353,6 +353,72 @@ void testLowLatencySmoothness() {
     }
 }
 
+// An "ee" whose second harmonic falls on its first formant used to be heard an
+// octave high; a leap that really is an octave still has to be followed.
+void testLiveOctaves() {
+    const auto sing = [](double note, double wobble, size_t count, double& phase, std::vector<float>& out) {
+        for (size_t i = 0; i < count; ++i) {
+            const double hz = midiToHz(note + wobble * std::sin(2.0 * M_PI * 5.5 * (double)i / kRate));
+            phase += 2.0 * M_PI * hz / kRate;
+            double sample = 0.0;
+            for (int harmonic = 1; harmonic * hz < 6000.0; ++harmonic) {
+                const auto formant = [&](double centre, double width) {
+                    const double away = (harmonic * hz - centre) / width;
+                    return 1.0 / (1.0 + away * away);
+                };
+                sample += (formant(300.0, 60.0) + 0.25 * formant(2300.0, 120.0) + 0.15 * formant(3000.0, 150.0))
+                    / (0.3 + 0.7 * std::sqrt(harmonic)) * std::sin(harmonic * phase + 0.05 * harmonic * harmonic);
+            }
+            out.push_back((float)(0.25 * sample));
+        }
+    };
+    for (const bool lowLatency : {false, true}) {
+        // The pitch heard after every 64 samples of `input`.
+        const auto listen = [&](const std::vector<float>& input) {
+            LiveCorrector corrector;
+            corrector.prepare(kRate, 64, lowLatency);
+            LiveCorrector::Settings settings;
+            settings.gateDb = -60.0;
+            corrector.setSettings(settings);
+            std::vector<float> output(64);
+            std::vector<double> heard;
+            for (size_t at = 0; at + 64 <= input.size(); at += 64) {
+                corrector.process(&input[at], output.data(), 64, false);
+                heard.push_back(corrector.detectedPitch());
+            }
+            return heard;
+        };
+        const auto secondsIn = [](size_t block) { return (double)(block + 1) * 64.0 / kRate; };
+
+        int wrong = 0;
+        for (const double note : {48.3, 50.3, 52.3, 76.3, 79.3}) {
+            double phase = 0.0;
+            std::vector<float> held;
+            sing(note, 0.3, (size_t)kRate, phase, held);
+            const auto heard = listen(held);
+            for (size_t i = 0; i < heard.size(); ++i) {
+                wrong += secondsIn(i) > 0.1 && std::fabs(heard[i] - note) > 2.0 ? 1 : 0;
+            }
+        }
+        check(wrong == 0, lowLatency ? "Low Latency hears an \"ee\" in its own octave" : "Live hears an \"ee\" in its own octave");
+
+        double slowest = 0.0;
+        for (const double to : {50.0, 62.0}) {
+            double phase = 0.0;
+            std::vector<float> leap;
+            sing(112.0 - to, 0.0, (size_t)(0.5 * kRate), phase, leap);
+            sing(to, 0.0, (size_t)(0.5 * kRate), phase, leap);
+            const auto heard = listen(leap);
+            for (size_t i = 0; i < heard.size(); ++i) {
+                if (secondsIn(i) > 0.5 && std::fabs(heard[i] - to) > 2.0) {
+                    slowest = std::max(slowest, secondsIn(i) - 0.5);
+                }
+            }
+        }
+        check(slowest < 0.05, "and follows a sung octave within 50 ms");
+    }
+}
+
 // One long note that starts low and drifts used to come out as two.
 void testDriftingNoteStaysWhole() {
     const double seconds = 1.6;
@@ -1150,6 +1216,7 @@ int main() {
     testRendererCorrection();
     testRendererSmoothness();
     testLowLatencySmoothness();
+    testLiveOctaves();
     testDriftingNoteStaysWhole();
     testSlidesArentNotes();
     testRendererTimeStretch();
