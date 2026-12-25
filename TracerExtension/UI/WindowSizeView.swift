@@ -52,6 +52,9 @@ final class WindowSizer: ObservableObject {
     /// The host lets people resize the window itself, so Tracer needn't offer sizes.
     /// A host doesn't say so, but the window changes without Tracer asking.
     @Published private(set) var hostResizes = false
+    /// The popover is open. Kept here because a new size can swap the compact
+    /// toolbar for the full one, and the button's own state would go with it.
+    @Published var isChoosing = false
 
     private weak var controller: NSViewController?
     private var shownSize: NSSize?
@@ -112,15 +115,14 @@ final class WindowSizer: ObservableObject {
 struct WindowSizeButton<Label: View>: View {
     @ObservedObject var sizer: WindowSizer
     @ViewBuilder let label: () -> Label
-    @State private var isOpen = false
 
     var body: some View {
         if !sizer.hostResizes {
-            Button { isOpen = true } label: { label() }
+            Button { sizer.isChoosing = true } label: { label() }
                 .buttonStyle(.voltaHover)
                 .help("Window Size")
                 .accessibilityLabel("Window Size")
-                .popover(isPresented: $isOpen, arrowEdge: .bottom) { WindowSizeView(sizer: sizer) }
+                .popover(isPresented: $sizer.isChoosing, arrowEdge: .bottom) { WindowSizeView(sizer: sizer) }
         }
     }
 }
