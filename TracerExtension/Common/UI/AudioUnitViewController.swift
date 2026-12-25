@@ -107,6 +107,11 @@ public class AudioUnitViewController: AUViewController, AUAudioUnitFactory {
         }
     }
 
+    public override func viewDidLayout() {
+        super.viewDidLayout()
+        windowSizer.windowChanged(to: view.bounds.size)
+    }
+
     /// Makes the SwiftUI view fill the full area provided by the view controller.
     private func attach(_ host: HostingController<TracerMainView>) {
         host.view.frame = self.view.bounds

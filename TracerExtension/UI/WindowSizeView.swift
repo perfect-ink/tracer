@@ -49,7 +49,14 @@ final class WindowSizer: ObservableObject {
     /// The host kept the window as it was, so it has to be reopened.
     @Published private(set) var needsReopening = false
 
+    /// The host lets people resize the window itself, so Tracer needn't offer sizes.
+    /// A host doesn't say so, but the window changes without Tracer asking.
+    @Published private(set) var hostResizes = false
+
     private weak var controller: NSViewController?
+    private var shownSize: NSSize?
+    /// Until when changes may be the host still following a request, or opening the window.
+    private var settlesAt = Date.distantPast
     private var check: Task<Void, Never>?
 
     init(controller: NSViewController) {
@@ -61,34 +68,80 @@ final class WindowSizer: ObservableObject {
         selected = size
         WindowSize.saved = size
         needsReopening = false
+        settlesAt = Date(timeIntervalSinceNow: 1)
         controller.preferredContentSize = size.size
         check?.cancel()
         check = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
             let shown = controller.view.bounds.size
-            needsReopening = abs(shown.width - size.size.width) > 2 || abs(shown.height - size.size.height) > 2
+            needsReopening = Self.differ(shown, size.size)
         }
     }
 
     /// Picks up a size chosen in another Tracer, and forgets the reminder to reopen.
     func windowWillOpen() {
+        shownSize = nil
+        settlesAt = Date(timeIntervalSinceNow: 1)
         needsReopening = false
         selected = WindowSize.saved
         controller?.preferredContentSize = selected.size
     }
+
+    /// Notices when the host changed the window by itself.
+    func windowChanged(to size: NSSize) {
+        defer { shownSize = size }
+        guard !hostResizes, let shownSize, Date() > settlesAt,
+              Self.differ(size, shownSize), Self.differ(size, selected.size) else { return }
+        hostResizes = true
+    }
+
+    private static func differ(_ a: NSSize, _ b: NSSize) -> Bool {
+        abs(a.width - b.width) > 2 || abs(a.height - b.height) > 2
+    }
 }
 
-/// The Window Size popover.
-struct WindowSizeView: View {
+/// The toolbar's Window Size button, gone once the host resizes the window itself.
+struct WindowSizeButton<Label: View>: View {
     @ObservedObject var sizer: WindowSizer
+    @ViewBuilder let label: () -> Label
+    @State private var isOpen = false
+
+    var body: some View {
+        if !sizer.hostResizes {
+            Button { isOpen = true } label: { label() }
+                .buttonStyle(.voltaHover)
+                .help("Window Size")
+                .accessibilityLabel("Window Size")
+                .popover(isPresented: $isOpen, arrowEdge: .bottom) { WindowSizeView(sizer: sizer) }
+        }
+    }
+}
+
+/// The Window Size popover: a few sizes side by side, or a menu of more.
+private struct WindowSizeView: View {
+    @ObservedObject var sizer: WindowSizer
+
+    private var selection: Binding<WindowSize> {
+        Binding(get: { sizer.selected }, set: { sizer.select($0) })
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Window Size").font(.headline)
-            VoltaSegmentedControl("Window Size", options: WindowSize.fitting(NSScreen.main).map {
-                VoltaOption($0.name, value: $0)
-            }, selection: Binding(get: { sizer.selected }, set: { sizer.select($0) }))
+            let sizes = WindowSize.fitting(NSScreen.main)
+            if sizes.count <= 3 {
+                VoltaSegmentedControl("Window Size", options: sizes.map { VoltaOption($0.name, value: $0) },
+                                      selection: selection)
+            } else {
+                Menu(sizer.selected.name) {
+                    ForEach(sizes, id: \.self) { size in
+                        // A toggle in a menu gets a checkmark when it's on.
+                        Toggle(size.name, isOn: Binding(get: { sizer.selected == size }, set: { _ in sizer.select(size) }))
+                    }
+                }
+                .frame(width: 120)
+            }
             if sizer.needsReopening {
                 Text("Close Tracer's window and open it again to see the new size.")
                     .font(.callout)
@@ -96,7 +149,7 @@ struct WindowSizeView: View {
             }
         }
         .padding(16)
-        .frame(width: 340, alignment: .leading)
+        .frame(width: 260, alignment: .leading)
         .voltaControls()
     }
 }

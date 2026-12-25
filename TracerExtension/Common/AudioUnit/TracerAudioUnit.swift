@@ -1,7 +1,10 @@
 import AVFoundation
 import CoreAudioKit
+import os
 
 public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
+    private static let log = Logger(subsystem: "com.tracer.Tracer.TracerExtension", category: "TracerAudioUnit")
+
     // C++ Objects
     var kernel = TracerDSPKernel()
     var processHelper: AUProcessHelper?
@@ -78,7 +81,9 @@ public class TracerAudioUnit: AUAudioUnit, @unchecked Sendable {
 
     /// Every size the controls fit in works, so a host may resize the window freely.
     public override func supportedViewConfigurations(_ available: [AUAudioUnitViewConfiguration]) -> IndexSet {
-        IndexSet(available.indices.filter {
+        // Shows in the log which hosts size plugin windows themselves.
+        Self.log.debug("host offers view sizes \(available.map { "\(Int($0.width))x\(Int($0.height))" }.joined(separator: " "), privacy: .public)")
+        return IndexSet(available.indices.filter {
             available[$0].width >= WindowSize.minimum.width && available[$0].height >= WindowSize.minimum.height
         })
     }
