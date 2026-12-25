@@ -8,7 +8,7 @@ struct NoteControlsView: View {
     @ObservedObject var editor: TracerEditor
 
     private static let percent = KnobSpec(range: 0...1, defaultValue: 0, step: 0.01, displayScale: 100, unitSuffix: "%")
-    private static let gain = KnobSpec(range: -24...12, defaultValue: 0, step: 0.5, unitSuffix: " dB", showsSign: true)
+    private static let gain = KnobSpec(range: -24...24, defaultValue: 0, step: 0.5, unitSuffix: " dB", showsSign: true)
     private static let vibrato = KnobSpec(range: 0...2, defaultValue: 1, step: 0.01, displayScale: 100, unitSuffix: "%")
     private static let transition = KnobSpec(range: 0...0.5, defaultValue: TracedNote.defaultTransition, step: 0.005,
                                              displayScale: 1000, unitSuffix: " ms")

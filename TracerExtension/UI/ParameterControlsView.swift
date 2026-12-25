@@ -9,32 +9,43 @@ import VoltaNative
 struct ParameterControlsView: View {
     var parameterTree: ObservableAUParameterGroup
     let rawParameterTree: AUParameterTree
+    let editor: TracerEditor
 
     var body: some View {
         HStack(alignment: .top, spacing: 20) {
-            NoteDetectionView(global: parameterTree.global, rawParameterTree: rawParameterTree)
+            NoteDetectionView(global: parameterTree.global, rawParameterTree: rawParameterTree, editor: editor)
             VStack(alignment: .leading, spacing: 10) {
                 ParameterToggle(param: parameterTree.global.keepNotes)
                     .help("Capturing again leaves your notes as they are and only adds notes where there are none. Turn it off to replace them")
                 ParameterToggle(param: parameterTree.global.pitchBendEnable)
             }
+            .fixedSize()
             .padding(.top, 2)
         }
     }
 }
 
 /*
- Note Detection: settings that clean up what the pitch detector hears, so
- notes are found more reliably. None of them changes the sound that plays.
- Collapsed, it shows only its title and the input level.
+ Note Detection, in two groups: Parameters decide what counts as a note, and
+ Input cleans up what the pitch detector hears. None of them changes the
+ sound that plays. Turning one finds the captured notes again, except notes
+ that have been edited. Collapsed, it shows only its title and the input level.
  */
 struct NoteDetectionView: View {
     /// The section's name in one place, so it's easy to change.
     static let title = "Note Detection"
 
+    private enum KnobGroup: String, CaseIterable {
+        case parameters = "Parameters"
+        case input = "Input"
+    }
+
     var global: ObservableAUParameterGroup
     let rawParameterTree: AUParameterTree
+    let editor: TracerEditor
     @AppStorage("noteDetectionExpanded") private var expanded = true
+    /// The group shown when there isn't room for both.
+    @State private var shownGroup = KnobGroup.parameters
     @Environment(\.voltaPalette) private var palette
 
     var body: some View {
@@ -55,25 +66,31 @@ struct NoteDetectionView: View {
                 .buttonStyle(.voltaHover)
                 .accessibilityLabel(expanded ? "Hide \(Self.title)" : "Show \(Self.title)")
                 InputLevelMeter(rawParameterTree: rawParameterTree)
+                FindingNotesSpinner(editor: editor)
             }
             if expanded {
                 Text("Only affects how notes are found, not your sound.")
                     .font(.caption)
                     .foregroundStyle(palette.secondary)
                     .textSelection(.enabled)
-                HStack(alignment: .top, spacing: 16) {
-                    ParameterKnob(param: global.gateThreshold)
-                        .help("Quieter than this is treated as silence")
-                    ParameterKnob(param: global.sensitivity)
-                        .help("How sure the detector must be before it calls something a note. Higher ignores breaths and noise")
-                    ParameterKnob(param: global.inputLowCut)
-                        .help("Removes rumble and hum below this, which can be heard as low notes")
-                    ParameterKnob(param: global.inputHighCut)
-                        .help("Removes hiss and sibilance above this")
-                    NoteRangeKnob(param: global.lowestNote)
-                        .help("The singer's lowest note. Lower pitches are ignored, which stops octave mistakes")
-                    NoteRangeKnob(param: global.highestNote)
-                        .help("The singer's highest note. Higher pitches are ignored")
+                // Both groups side by side when they fit, otherwise one at a time.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 32) {
+                        ForEach(KnobGroup.allCases, id: \.self) { group in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(group.rawValue)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(palette.secondary)
+                                knobs(group)
+                            }
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        VoltaSegmentedControl("\(Self.title) settings",
+                                              options: KnobGroup.allCases.map { VoltaOption($0.rawValue, value: $0) },
+                                              selection: $shownGroup)
+                        knobs(shownGroup)
+                    }
                 }
             }
         }
@@ -82,16 +99,62 @@ struct NoteDetectionView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .voltaPanel()
     }
+
+    private func knobs(_ group: KnobGroup) -> some View {
+        HStack(alignment: .top, spacing: 16) {
+            switch group {
+            case .parameters:
+                knob(global.minimumNote)
+                    .help("Notes shorter than this are left out")
+                knob(global.noteSplit)
+                    .help("How readily a change of pitch starts a new note. Turn it down for fewer, longer notes, or up to catch quick ones")
+                knob(global.joinGaps)
+                    .help("Joins two notes at the same pitch when the gap between them is no longer than this. 0 is off")
+                knob(global.sensitivity)
+                    .help("How sure the detector must be before it calls something a note. Higher ignores breaths and noise")
+                NoteRangeKnob(param: global.lowestNote, onEdit: editor.noteDetectionChanged)
+                    .help("The singer's lowest note. Lower pitches are ignored, which stops octave mistakes")
+                NoteRangeKnob(param: global.highestNote, onEdit: editor.noteDetectionChanged)
+                    .help("The singer's highest note. Higher pitches are ignored")
+            case .input:
+                knob(global.gateThreshold)
+                    .help("Quieter than this is treated as silence")
+                knob(global.inputLowCut)
+                    .help("Removes rumble and hum below this, which can be heard as low notes")
+                knob(global.inputHighCut)
+                    .help("Removes hiss and sibilance above this")
+            }
+        }
+    }
+
+    /// A knob that finds the captured notes again as it's turned.
+    private func knob(_ param: ObservableAUParameter) -> some View {
+        ParameterKnob(param: param, onEdit: editor.noteDetectionChanged)
+    }
+}
+
+/// Shown while the captured notes are being found again, when that takes a moment.
+private struct FindingNotesSpinner: View {
+    @ObservedObject var editor: TracerEditor
+
+    var body: some View {
+        ProgressView()
+            .controlSize(.small)
+            .opacity(editor.isFindingNotes ? 1 : 0)
+            .accessibilityLabel("Finding notes")
+            .accessibilityHidden(!editor.isFindingNotes)
+    }
 }
 
 /// A range knob with the note's name under it, such as C2.
 private struct NoteRangeKnob: View {
     @ObservedObject var param: ObservableAUParameter
+    let onEdit: () -> Void
     @Environment(\.voltaPalette) private var palette
 
     var body: some View {
         VStack(spacing: 2) {
-            ParameterKnob(param: param)
+            ParameterKnob(param: param, onEdit: onEdit)
             Text(TracedNote.name(of: Int(param.value.rounded())))
                 .font(.caption)
                 .foregroundStyle(palette.secondary)

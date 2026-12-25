@@ -45,5 +45,9 @@ typedef NS_ENUM(AUParameterAddress, TracerParameterAddress) {
     // Read-only meter: the level the detector hears, in dB.
     inputLevel = 30,
     // Capture only adds notes where there are none; off, it replaces them.
-    keepNotes = 31
+    keepNotes = 31,
+    // How what the detector hears in Capture is cut into notes.
+    noteSplit = 32,
+    minimumNote = 33,
+    joinGaps = 34
 };

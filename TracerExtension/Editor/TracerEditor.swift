@@ -39,6 +39,10 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     @Published private(set) var redoStack: [[TracedNote]] = []
     /// The region being recorded right now, growing with the record head.
     @Published private(set) var liveRegion: RecordedRegion?
+    /// Notes are being found again after a Note Detection change, and it's taking a moment.
+    @Published private(set) var isFindingNotes = false
+    /// The host's tempo and time signature, for the bar lines.
+    @Published private(set) var hostMeter = HostMeter()
 
     let transport = TracerTransport()
 
@@ -72,6 +76,11 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private var replacedRegions: [(number: Int, region: RecordedRegion)] = []
     /// Goes up when the whole recording is swapped, so late traces are dropped.
     private var recordingNumber = 0
+
+    // Note Detection changes; see `findNotesAgain()`.
+    private var detectionChanged = false
+    /// When the search under way began.
+    private var findingSince: CFTimeInterval?
 
     // A copy of the model for saving from any thread.
     private let saveLock = NSLock()
@@ -146,6 +155,12 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             }
         }
         fillGaps()
+        updateHostMeter()
+        if detectionChanged, findingSince == nil, liveRegion == nil, pendingTraces.isEmpty {
+            findNotesAgain()
+        }
+        let slow = findingSince.map { CACurrentMediaTime() - $0 > 0.3 } ?? false
+        if isFindingNotes != slow { isFindingNotes = slow }
 
         if needsPublish || keepsNotes != publishedKeepNotes {
             publish()
@@ -282,12 +297,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private func retrace(_ region: RecordedRegion, replacing ids: Set<UUID>, captured: [RecordedRegion]) {
         guard let audioUnit, !ids.isEmpty || !captured.isEmpty else { return }
         let sampleRate = audioUnit.kernel.sampleRate()
-        let hop = Int64(audioUnit.kernel.hopSize())
-        let first = Int64((region.start * sampleRate).rounded(.down)) / hop * hop
-        let count = Int64((region.end * sampleRate).rounded(.up)) - first
-        guard count > hop else { return }
-        var samples = [Float](repeating: 0, count: Int(count))
-        audioUnit.kernel.copyAudio(first, &samples, count)
+        guard let (first, samples) = capturedAudio(in: region) else { return }
         let liveNotes = notes.filter { ids.contains($0.id) }
 
         let options = traceOptions()
@@ -305,6 +315,113 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// The audio captured in `region`, from the start of an analysis hop.
+    private func capturedAudio(in region: RecordedRegion) -> (first: Int64, samples: [Float])? {
+        guard let audioUnit else { return nil }
+        let sampleRate = audioUnit.kernel.sampleRate()
+        let hop = Int64(audioUnit.kernel.hopSize())
+        let first = Int64((region.start * sampleRate).rounded(.down)) / hop * hop
+        let count = Int64((region.end * sampleRate).rounded(.up)) - first
+        guard count > hop else { return nil }
+        var samples = [Float](repeating: 0, count: Int(count))
+        audioUnit.kernel.copyAudio(first, &samples, count)
+        return (first, samples)
+    }
+
+    // MARK: - Finding notes again
+
+    /// Call when the person changes a Note Detection setting: the notes in
+    /// what's already captured are found again with it. Not for changes from
+    /// the host, so opening a project leaves its notes alone.
+    func noteDetectionChanged() {
+        detectionChanged = true
+    }
+
+    /*
+     Traces everything captured again with the settings as they are now, off
+     the main thread. Settings changed meanwhile start another round when this
+     one ends (see `poll()`), so the notes follow a knob as it turns.
+     */
+    private func findNotesAgain() {
+        detectionChanged = false
+        guard let audioUnit else { return }
+        let takes = regions.compactMap { capturedAudio(in: $0) }
+        guard !takes.isEmpty else { return }
+        let sampleRate = audioUnit.kernel.sampleRate()
+        let options = traceOptions()
+        let pass = passNumber
+        let recording = recordingNumber
+        findingSince = CACurrentMediaTime()
+        Task { @MainActor [weak self] in
+            let traced = await Task.detached(priority: .userInitiated) { [options] in
+                takes.map { AudioImport.trace($0.samples, sampleRate: sampleRate, startSample: $0.first, options: options) }
+            }.value
+            guard let self else { return }
+            self.findingSince = nil
+            guard self.recordingNumber == recording else { return }
+            guard self.passNumber == pass else {
+                self.detectionChanged = true  // more was captured meanwhile
+                return
+            }
+            self.replaceUneditedNotes(with: traced, shortest: max(0.12, options.minimumNoteSeconds))
+        }
+    }
+
+    /*
+     Swaps the notes nobody has edited for newly found ones. Edited notes stay
+     as they are, deleted ones stay deleted, and new notes only fill in around
+     both. A note that comes out the same stays the same note, so it keeps its
+     place in the selection.
+     */
+    @MainActor
+    private func replaceUneditedNotes(with takes: [AudioImport.Take], shortest: Double) {
+        guard let audioUnit else { return }
+        // Gain set for the whole take isn't an edit to a note either.
+        let gain = notes.first.map(\.gainDb) ?? 0
+        let takeGain = notes.allSatisfy { $0.gainDb == gain } ? gain : 0
+        func isReplaceable(_ note: TracedNote) -> Bool {
+            note.isUnedited(wholeTake: takeCorrection, gainDb: takeGain) && regions.contains {
+                $0.start - 0.05 <= note.sourceStart && note.sourceEnd <= $0.end + 0.05
+            }
+        }
+        let old = notes.filter(isReplaceable)
+        let staying = notes.filter { !isReplaceable($0) }
+        // Notes that undo brought back aren't deleted any more.
+        deletedRegions = RecordedRegion.subtracting(old.sungRegions(), from: deletedRegions)
+        let taken = RecordedRegion.merged(staying.sungRegions() + deletedRegions)
+
+        func key(_ note: TracedNote) -> [Int] {
+            [note.sourceStart * 1000, note.sourceEnd * 1000, note.center * 100].map { Int($0.rounded()) }
+        }
+        let known = Dictionary(old.map { (key($0), $0) }, uniquingKeysWith: { first, _ in first })
+        let found = takes.flatMap { Self.tracedNotes(from: $0.events) }
+            .flatMap { [TracedNote].freeParts(of: $0, taken: taken, shortest: shortest) }
+            .map { note -> TracedNote in
+                if let same = known[key(note)] { return same }
+                var new = note.corrected(by: takeCorrection)
+                new.gainDb = takeGain
+                return new
+            }
+        for take in takes {
+            loadCurve(of: take, into: audioUnit) { start, end in
+                !taken.contains { $0.start < end && $0.end > start }
+            }
+        }
+        curveCache = [:]
+        needsPublish = true
+
+        let oldIDs = Set(old.map(\.id)), foundIDs = Set(found.map(\.id))
+        let gone = oldIDs.subtracting(foundIDs), added = foundIDs.subtracting(oldIDs)
+        guard !gone.isEmpty || !added.isEmpty else { return }
+        notes = staying + found
+        selection.subtract(gone)
+        // Like capturing, this isn't an edit, so the undo history gets the new notes too.
+        unfiledNotes.subtract(gone)
+        removeFromHistory(gone)
+        unfiledNotes.formUnion(added)
+        fileCapturedNotes()
+    }
+
     /// The live tracer's settings, for tracing captured audio again.
     private func traceOptions() -> TraceOptions {
         var options = TraceOptions()
@@ -318,6 +435,9 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         options.highCutHz = highCut < 15999 ? highCut : 0
         options.lowestNote = Int32(audioUnit.kernel.getParameter(TracerParameterAddress.lowestNote.rawValue).rounded())
         options.highestNote = Int32(audioUnit.kernel.getParameter(TracerParameterAddress.highestNote.rawValue).rounded())
+        options.noteSplit = Double(audioUnit.kernel.getParameter(TracerParameterAddress.noteSplit.rawValue))
+        options.minimumNoteSeconds = Double(audioUnit.kernel.getParameter(TracerParameterAddress.minimumNote.rawValue)) / 1000
+        options.joinGapSeconds = Double(audioUnit.kernel.getParameter(TracerParameterAddress.joinGaps.rawValue)) / 1000
         return options
     }
 
@@ -731,6 +851,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         var options = TraceOptions()
         options.gateThresholdDb = Float(settings.gateDb)
         options.sensitivity = audioUnit.kernel.getParameter(TracerParameterAddress.sensitivity.rawValue)
+        options.noteSplit = Double(audioUnit.kernel.getParameter(TracerParameterAddress.noteSplit.rawValue))
         options.lowCutHz = settings.lowCutHz
         options.highCutHz = settings.highCutHz
         options.legatoSeconds = settings.legatoMs / 1000
@@ -794,6 +915,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         replacedRegions = []
         deletedRegions = []
         unfiledNotes = []
+        detectionChanged = false
         needsPublish = true
     }
 
@@ -885,10 +1007,14 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     }
 
     var hostTempo: Double { audioUnit?.kernel.hostTempo() ?? 120 }
-    var hostMeter: HostMeter {
-        guard let kernel = audioUnit?.kernel else { return HostMeter() }
-        return HostMeter(tempo: kernel.hostTempo(), top: kernel.hostTimeSignatureTop(),
-                         bottom: Int(kernel.hostTimeSignatureBottom()), phaseBeats: kernel.hostBarPhaseBeats())
+
+    private func updateHostMeter() {
+        guard let kernel = audioUnit?.kernel else { return }
+        var meter = HostMeter(tempo: kernel.hostTempo(), top: kernel.hostTimeSignatureTop(),
+                              bottom: Int(kernel.hostTimeSignatureBottom()), phaseBeats: kernel.hostBarPhaseBeats())
+        // Rounding in the host's position mustn't redraw the roll as it plays.
+        if abs(meter.phaseBeats - hostMeter.phaseBeats) < 1.0e-6 { meter.phaseBeats = hostMeter.phaseBeats }
+        if meter != hostMeter { hostMeter = meter }
     }
 
     func midiFileData() -> Data {

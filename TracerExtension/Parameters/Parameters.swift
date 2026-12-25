@@ -82,6 +82,30 @@ let TracerParameterSpecs = ParameterTreeSpec {
             defaultValue: 84.0
         )
         ParameterSpec(
+            address: .noteSplit,
+            identifier: "noteSplit",
+            name: "Note Split",
+            units: .generic,
+            valueRange: 0.0...1.0,
+            defaultValue: 0.5
+        )
+        ParameterSpec(
+            address: .minimumNote,
+            identifier: "minimumNote",
+            name: "Min Length",
+            units: .milliseconds,
+            valueRange: 60.0...500.0,
+            defaultValue: 60.0
+        )
+        ParameterSpec(
+            address: .joinGaps,
+            identifier: "joinGaps",
+            name: "Join Gaps",
+            units: .milliseconds,
+            valueRange: 0.0...500.0,
+            defaultValue: 0.0
+        )
+        ParameterSpec(
             address: .keepNotes,
             identifier: "keepNotes",
             name: "Keep Notes",

@@ -219,6 +219,15 @@ public:
             case TracerParameterAddress::keepNotes:
                 mKeepNotes = value >= 0.5f;
                 break;
+            case TracerParameterAddress::noteSplit:
+                mNoteSplit = value;
+                break;
+            case TracerParameterAddress::minimumNote:
+                mMinimumNoteMs = value;
+                break;
+            case TracerParameterAddress::joinGaps:
+                mJoinGapsMs = value;
+                break;
             default:
                 if (int pitchClass = scaleNoteIndex(address); pitchClass >= 0) {
                     const auto bit = (uint16_t)(1u << pitchClass);
@@ -270,6 +279,12 @@ public:
                 return mMeterInputDb;
             case TracerParameterAddress::keepNotes:
                 return mKeepNotes ? 1.0f : 0.0f;
+            case TracerParameterAddress::noteSplit:
+                return mNoteSplit;
+            case TracerParameterAddress::minimumNote:
+                return mMinimumNoteMs;
+            case TracerParameterAddress::joinGaps:
+                return mJoinGapsMs;
             default:
                 if (int pitchClass = scaleNoteIndex(address); pitchClass >= 0) {
                     return (mCustomScale >> pitchClass) & 1u ? 1.0f : 0.0f;
@@ -845,6 +860,10 @@ private:
 
     float mGateThresholdDb = -40.0f;
     float mSensitivity = 0.5f;
+    // Only the whole-take tracer uses these three; see TracerEditor.traceOptions().
+    float mNoteSplit = 0.5f;
+    float mMinimumNoteMs = 60.0f;
+    float mJoinGapsMs = 0.0f;
     // Input (what the detector hears). Matching the parameter defaults.
     static constexpr float kLowCutOffHz = 20.5f;
     static constexpr float kHighCutOffHz = 15999.0f;

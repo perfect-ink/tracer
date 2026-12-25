@@ -30,6 +30,8 @@ struct TracedNote: Identifiable, Codable, Equatable {
     /// semitones from `pitch` (so it moves with the note); `undrawn` where
     /// nothing was drawn. Nil when the note has no drawing.
     var drawnCurve: [Float]?
+    /// Whether splitting or merging chose where this note starts or ends.
+    var isHandCut = false
 
     /// Mirrors kUndrawn in EditModel.hpp.
     static let undrawn: Float = -1000
@@ -64,6 +66,7 @@ struct TracedNote: Identifiable, Codable, Equatable {
         formantSemitones = try container.decodeIfPresent(Double.self, forKey: .formantSemitones) ?? 0
         velocity = try container.decodeIfPresent(Double.self, forKey: .velocity) ?? 100
         drawnCurve = try container.decodeIfPresent([Float].self, forKey: .drawnCurve)
+        isHandCut = try container.decodeIfPresent(Bool.self, forKey: .isHandCut) ?? false
     }
 
     /// A traced note that hasn't been edited.
@@ -197,10 +200,12 @@ struct TracedNote: Identifiable, Codable, Equatable {
         var first = self
         first.end = time
         first.sourceEnd = sourceSplit
+        first.isHandCut = true
         var second = self
         second.id = UUID()
         second.start = time
         second.sourceStart = sourceSplit
+        second.isHandCut = true
         if let curve = drawnCurve, curve.count > 1 {
             // Each half keeps its part of the drawing.
             let cut = Int(((time - start) / length * Double(curve.count - 1)).rounded())
@@ -215,6 +220,7 @@ struct TracedNote: Identifiable, Codable, Equatable {
         var note = self
         note.end = max(end, later.end)
         note.sourceEnd = max(sourceEnd, later.sourceEnd)
+        note.isHandCut = true
         let total = max(length + later.length, .ulpOfOne)
         note.center = (center * length + later.center * later.length) / total
         // The drawings were spread over the old lengths; start the merged note fresh.
@@ -335,6 +341,25 @@ extension Array where Element == TracedNote {
         result.start = part.start
         result.end = part.end
         return result
+    }
+
+    /*
+     The parts of a newly traced note outside `taken`, for finding notes again
+     around ones that stay. A sliver left over beside a note that stays, under
+     `shortest` seconds, isn't a note.
+     */
+    static func freeParts(of note: TracedNote, taken: [RecordedRegion], shortest: Double) -> [TracedNote] {
+        let whole = RecordedRegion(start: note.sourceStart, end: note.sourceEnd)
+        let free = RecordedRegion.subtracting(taken, from: [whole])
+        if free == [whole] { return [note] }
+        return free.filter { $0.end - $0.start >= shortest }.map { part in
+            var result = note
+            result.sourceStart = part.start
+            result.sourceEnd = part.end
+            result.start = part.start
+            result.end = part.end
+            return result
+        }
     }
 
     /// The correction every note has, or nil when they differ or there are none.

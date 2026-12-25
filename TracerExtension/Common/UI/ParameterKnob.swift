@@ -8,11 +8,16 @@ import VoltaNative
 /// (see Parameters.swift), so the UI never repeats them.
 struct ParameterKnob: View {
     @ObservedObject var param: ObservableAUParameter
+    /// Called when the person changes the value here, not when the host does.
+    var onEdit: () -> Void = {}
 
     var body: some View {
         VoltaKnob(param.displayName, spec: spec, value: Binding(
             get: { Double(param.value) },
-            set: { param.value = AUValue($0) }
+            set: {
+                param.value = AUValue($0)
+                onEdit()
+            }
         ))
     }
 

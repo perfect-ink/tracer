@@ -38,4 +38,10 @@ extension TracedNote {
     var isWhereTraced: Bool {
         start == sourceStart && end == sourceEnd && pitch == center.rounded() && drawnCurve == nil
     }
+
+    /// Whether the note is just as it was traced, apart from settings made for
+    /// the whole take: `correction` and `gainDb`.
+    func isUnedited(wholeTake correction: NoteCorrection, gainDb: Double) -> Bool {
+        isWhereTraced && !isHandCut && self.correction == correction && self.gainDb == gainDb
+    }
 }
