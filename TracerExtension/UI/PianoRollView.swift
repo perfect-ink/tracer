@@ -88,19 +88,23 @@ struct PianoRollView: View {
     }
 
     /// While capturing, keeps everything from the first captured note to the
-    /// latest one in view: it starts at the first note and zooms out as the
-    /// take grows (never past the zoom limits).
+    /// capture head in view: it starts at the first note and zooms out as the
+    /// take grows. Past the zoom limit, it keeps the capture head in view
+    /// instead, so the view never jumps back to the start of the take.
     private func fitCapture(viewportWidth: CGFloat) {
-        guard let span = capturedSpan, viewportWidth > 0 else { return }
+        guard let span = capturedSpan, let head = editor.liveRegion?.end, viewportWidth > 0 else { return }
         let margin = 0.25
+        let usable = viewportWidth - 24
         let seconds = max(2, span.end - span.start) + margin * 2
-        let fitted = min(240, max(20, (viewportWidth - 24) / CGFloat(seconds)))
+        let fitted = min(240, max(20, usable / CGFloat(seconds)))
         var scale = pointsPerSecond
         if abs(fitted - scale) > scale * 0.02 {
             scale = fitted
             pointsPerSecond = fitted
         }
-        let point = CGPoint(x: max(0.5, CGFloat(max(0, span.start - margin)) * scale),
+        let visible = Double(usable / scale)
+        let left = max(0, span.start - margin, head + margin - visible)
+        let point = CGPoint(x: max(0.5, CGFloat(left) * scale),
                             y: layout.y(span.pitch) + PianoRollLayout.rowHeight / 2)
         if followPoint.map({ abs($0.x - point.x) > 1 || abs($0.y - point.y) > PianoRollLayout.rowHeight * 2 }) ?? true {
             followPoint = point
