@@ -13,6 +13,7 @@ struct TracerMainView: View {
     @State private var exportingMIDI = false
     @State private var confirmingClear = false
     @State private var quantizing = false
+    @State private var snappingToKey = false
     @State private var tool: PianoRollTool = .pointer
     @State private var choosingAudio = false
     @State private var pendingImport: PendingImport?
@@ -115,6 +116,11 @@ struct TracerMainView: View {
                 .disabled(editor.notes.isEmpty)
                 .popover(isPresented: $quantizing, arrowEdge: .bottom) {
                     QuantizeView(editor: editor) { quantizing = false }
+                }
+            iconButton("pianokeys", help: "Snap to Key: move notes to a key, or to notes you choose") { snappingToKey = true }
+                .disabled(editor.notes.isEmpty)
+                .popover(isPresented: $snappingToKey, arrowEdge: .bottom) {
+                    SnapToKeyView(parameterTree: parameterTree, editor: editor) { snappingToKey = false }
                 }
             toolbarDivider
             iconButton("minus.magnifyingglass", help: "Zoom out") { pointsPerSecond = max(20, pointsPerSecond / 1.5) }

@@ -251,6 +251,18 @@ public:
         return scale::pitchClassMask(key, scaleType, mCustomScale);
     }
 
+    // The keys chosen notes (bit 0 = C) belong to, for naming a Custom
+    // scale: up to `maxCount` of tonic + 16 * scale type (see Scale.hpp).
+    int32_t matchKeys(uint16_t mask, int32_t* out, int32_t maxCount) const {
+        int keys[12];
+        const int count = scale::matchKeys(mask, keys, std::min(maxCount, 12));
+        for (int i = 0; i < count; ++i) out[i] = keys[i];
+        return count;
+    }
+
+    // The allowed note nearest a pitch, for snapping notes to a key.
+    double nearestNote(double pitch, uint16_t mask) const { return scale::nearestNote(pitch, mask); }
+
     // The key that best fits 12 pitch-class weights (bit 0 = C): the tonic,
     // plus 12 when it's minor; -1 when there's nothing to go on.
     int32_t detectKey(const double* weights) const {

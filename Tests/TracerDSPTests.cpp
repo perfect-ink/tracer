@@ -857,6 +857,31 @@ void testImportOptions() {
 
 }  // namespace
 
+void testMatchKeys() {
+    using namespace scale;
+    int keys[12];
+    auto maskOf = [](std::initializer_list<int> notes) {
+        uint16_t m = 0;
+        for (int n : notes) m |= (uint16_t)(1u << n);
+        return m;
+    };
+    // C D E F G A B: exactly C major, then A minor.
+    int count = matchKeys(maskOf({0, 2, 4, 5, 7, 9, 11}), keys, 12);
+    check(count == 2 && keys[0] == 0 + 16 * Major && keys[1] == 9 + 16 * Minor, "the white keys name C major then A minor");
+    // G major: F# instead of F.
+    count = matchKeys(maskOf({7, 9, 11, 0, 2, 4, 6}), keys, 12);
+    check(count >= 1 && keys[0] == 7 + 16 * Major, "G major's notes name G major first");
+    // C E G: no scale is exactly a triad, so the keys holding it with fewest extras.
+    count = matchKeys(maskOf({0, 4, 7}), keys, 12);
+    bool hasC = false;
+    for (int i = 0; i < count; ++i) hasC = hasC || keys[i] == 0 + 16 * Major;
+    check(count > 1 && hasC, "a C major triad fits several keys, C major among them");
+    check(matchKeys(maskOf({0, 4}), keys, 12) == 0, "two notes name no key");
+    count = matchKeys(maskOf({0, 2, 4, 7, 9}), keys, 12);
+    check(count >= 1 && keys[0] == 0 + 16 * MajorPentatonic, "C D E G A names C major pentatonic");
+    std::printf("ok   chosen notes name their key\n");
+}
+
 void testTakeContinuity() {
     const double rate = 48000.0;
     check(TimelineAudio::continuesTake(1024, 1024, rate), "an exact continuation continues the take");
@@ -877,6 +902,7 @@ int main() {
     testNoteRecognition();
     testImportOptions();
     testTakeContinuity();
+    testMatchKeys();
     testRendererPitchShift();
     testRendererCorrection();
     testRendererTimeStretch();

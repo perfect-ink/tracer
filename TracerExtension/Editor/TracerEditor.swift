@@ -575,6 +575,39 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         return key < 0 ? nil : (key % 12, key >= 12)
     }
 
+    /// Names the key that chosen notes (bit 0 = C) make, such as "C major or
+    /// A minor", or the keys that hold them all ("Fits C major, G major");
+    /// nil for fewer than three notes.
+    func keyName(forNotes mask: UInt16) -> String? {
+        guard let audioUnit else { return nil }
+        var keys = [Int32](repeating: 0, count: 4)
+        let count = Int(keys.withUnsafeMutableBufferPointer { audioUnit.kernel.matchKeys(mask, $0.baseAddress, 4) })
+        guard count > 0 else { return nil }
+        let names = keys.prefix(count).map { encoded -> String in
+            let tonic = Int(encoded) % 16
+            let type = Int(encoded) / 16
+            let scaleName = type == LiveScaleNames.majorIndex ? "major"
+                : type == LiveScaleNames.minorIndex ? "minor" : LiveScaleNames.scales[type].lowercased()
+            return "\(LiveScaleNames.notes[tonic]) \(scaleName)"
+        }
+        let exact = audioUnit.kernel.scalePitchClasses(keys[0] % 16, keys[0] / 16) == mask
+        return exact ? names.prefix(2).joined(separator: " or ") : "Fits " + names.joined(separator: ", ")
+    }
+
+    /// Moves the selected notes (all notes when none are selected) to the
+    /// nearest pitch `mask` (bit 0 = C) allows, keeping how they were sung.
+    func snapToKey(_ mask: UInt16) {
+        guard let audioUnit, !notes.isEmpty, mask & 0x0FFF != 0 else { return }
+        checkpoint()
+        let all = selection.isEmpty
+        notes = notes.map { note in
+            guard all || selection.contains(note.id) else { return note }
+            var snapped = note
+            snapped.pitch = audioUnit.kernel.nearestNote(note.pitch, mask)
+            return snapped
+        }
+    }
+
     /// The pitch classes (bit 0 = C) a key and scale allow, for Live mode's note row.
     func scalePitchClasses(key: Int, scale: Int) -> UInt16 {
         audioUnit?.kernel.scalePitchClasses(Int32(key), Int32(scale)) ?? 0x0FFF

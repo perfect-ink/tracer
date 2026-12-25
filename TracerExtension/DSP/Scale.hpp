@@ -101,4 +101,58 @@ inline double nearestNote(double pitch, uint16_t mask) {
     return best;
 }
 
+/*
+ The keys a set of chosen notes (bit 0 = C) belongs to, so the UI can name
+ them. Each result is the tonic plus 16 times its scale type. Keys whose
+ scale is exactly the chosen notes come first (major before minor, then
+ harmonic minor and the pentatonics and blues); the modes are left out
+ because they share their notes with a major key. With no exact match, the
+ major, minor and harmonic minor keys that hold every chosen note with the
+ fewest notes left over. Fewer than three notes name nothing.
+ */
+inline int matchKeys(uint16_t mask, int* out, int maxCount) {
+    mask &= kAllNotes;
+    int chosen = 0;
+    for (int bit = 0; bit < 12; ++bit) {
+        chosen += (mask >> bit) & 1;
+    }
+    if (chosen < 3 || maxCount <= 0) {
+        return 0;
+    }
+    static constexpr int exactTypes[] = {Major, Minor, HarmonicMinor, MajorPentatonic, MinorPentatonic, Blues};
+    int count = 0;
+    for (int type : exactTypes) {
+        for (int key = 0; key < 12 && count < maxCount; ++key) {
+            if (pitchClassMask(key, type, 0) == mask) {
+                out[count++] = key + 16 * type;
+            }
+        }
+    }
+    if (count > 0) {
+        return count;
+    }
+    static constexpr int containingTypes[] = {Major, Minor, HarmonicMinor};
+    int fewestExtra = 13;
+    for (int type : containingTypes) {
+        for (int key = 0; key < 12; ++key) {
+            const uint16_t keyMask = pitchClassMask(key, type, 0);
+            if ((keyMask & mask) != mask) {
+                continue;
+            }
+            int extra = 0;
+            for (int bit = 0; bit < 12; ++bit) {
+                extra += ((keyMask & ~mask) >> bit) & 1;
+            }
+            if (extra < fewestExtra) {
+                fewestExtra = extra;
+                count = 0;
+            }
+            if (extra == fewestExtra && count < maxCount) {
+                out[count++] = key + 16 * type;
+            }
+        }
+    }
+    return count;
+}
+
 }  // namespace scale
