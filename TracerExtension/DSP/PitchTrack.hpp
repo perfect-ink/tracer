@@ -5,7 +5,6 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <numeric>
 #include <vector>
 
 #include "MidiMath.hpp"
@@ -68,7 +67,7 @@ class Tracker {
 public:
     static constexpr int kWindow = 1024;
     static constexpr int kShortWindow = 640;
-    static constexpr int kLevelWindow = 384;
+    static constexpr int kLevelWindow = 320;
     static constexpr double kUnheardDip = 0.7;    // how bad a pitch looks to a window that doesn't hear it
     static constexpr int kMaxCandidates = 5;
     static constexpr double kVoicingSwitchCost = 0.6;
@@ -100,7 +99,6 @@ public:
         const int64_t slots = std::max<int64_t>(0, (count + hop - 1) / hop);
         mPitch.assign((size_t)slots, 0.0f);
         mLevelDb.assign((size_t)slots, -120.0f);
-        mDoubt.assign((size_t)slots, 0.0f);
         if (slots == 0) {
             return;
         }
@@ -127,7 +125,7 @@ public:
                 window[(size_t)i] = index >= 0 && index < (int64_t)decimated.size() ? decimated[(size_t)index] : 0.0f;
             }
             Hop& h = hops[(size_t)s];
-            // Level and zero crossings over the middle 16 ms.
+            // Level and zero crossings over the middle 13 ms.
             const float* middle = window.data() + (kWindow - kLevelWindow) / 2;
             double sumSquares = 0.0;
             int crossings = 0;
@@ -416,7 +414,6 @@ private:
         int state = (int)(std::min_element(total.begin(), total.end()) - total.begin());
         for (size_t s = slots; s-- > 0;) {
             mPitch[s] = state == kUnvoiced ? 0.0f : (float)hops[s].pitch[(size_t)state];
-            mDoubt[s] = state == kUnvoiced ? 0.0f : (float)hops[s].cost[(size_t)state];
             if (s > 0) {
                 state = from[s][(size_t)state];
             }
@@ -607,11 +604,6 @@ private:
             }
         }
         for (Part& part : parts) {
-            // A part that would have been cheaper as no pitch at all isn't a note.
-            const double doubt = std::accumulate(mDoubt.begin() + part.first, mDoubt.begin() + part.last + 1, 0.0);
-            if (doubt > kUnvoicedCost * (double)(part.last - part.first + 1)) {
-                continue;
-            }
             out.push_back(Note{part.first, part.last, median(part.pitches), loudest(part.first, part.last)});
         }
     }
@@ -632,7 +624,6 @@ private:
     double mJoinGapSeconds = 0.0;
     std::vector<float> mPitch;
     std::vector<float> mLevelDb;
-    std::vector<float> mDoubt;  // what each slot's pitch cost the search
 };
 
 }  // namespace pitchtrack
