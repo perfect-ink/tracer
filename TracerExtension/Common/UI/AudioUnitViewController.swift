@@ -79,11 +79,33 @@ public class AudioUnitViewController: AUViewController, AUAudioUnitFactory {
                                      editor: tracerUnit.editor)
         let host = HostingController(rootView: content)
         self.addChild(host)
+        hostingController = host
+        attach(host)
+    }
+
+    /*
+     The SwiftUI view leaves the window before the host takes ours away, and
+     comes back when ours is shown again. If it stays while the host detaches
+     our view, AppKit fails on SwiftUI's focusable views (the piano roll and
+     the knobs), drops the connection to the host, and the plugin's window is
+     blank every time it's reopened.
+     */
+    public override func viewWillDisappear() {
+        super.viewWillDisappear()
+        hostingController?.view.removeFromSuperview()
+    }
+
+    public override func viewWillAppear() {
+        super.viewWillAppear()
+        if let host = hostingController, host.view.superview == nil {
+            attach(host)
+        }
+    }
+
+    /// Makes the SwiftUI view fill the full area provided by the view controller.
+    private func attach(_ host: HostingController<TracerMainView>) {
         host.view.frame = self.view.bounds
         self.view.addSubview(host.view)
-        hostingController = host
-
-        // Make sure the SwiftUI view fills the full area provided by the view controller
         host.view.translatesAutoresizingMaskIntoConstraints = false
         host.view.topAnchor.constraint(equalTo: self.view.topAnchor).isActive = true
         host.view.leadingAnchor.constraint(equalTo: self.view.leadingAnchor).isActive = true

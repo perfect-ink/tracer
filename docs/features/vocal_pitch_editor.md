@@ -56,6 +56,7 @@ Tracer records a vocal on the host timeline, traces its notes, and lets the pers
 
 ## History
 
+- Fixed 2026-12-24: closing Tracer's window in Live and opening it again left it blank until the plugin was reloaded. AppKit drops the plugin's view connection when a host detaches a view holding SwiftUI's focusable controls, so `AudioUnitViewController` now takes the SwiftUI view out as the window goes and puts it back as it returns. Checked in a test host on the Mac (detach, close and reopen three times); not yet confirmed in Live, and keyboard shortcuts after a reopen not yet checked.
 - Implemented 2026-12-24: bar numbers from the host, a steadier roll while capturing, missed notes filled in during the take, and a panel around Note Detection. Compiled on a Mac; not yet confirmed in Live.
 - Implemented 2026-12-24: the Note Detection section (Low Cut, High Cut, the singer's range, Gate and Sensitivity, input level). Tested in `testNoteDetectionInput`; compiled on a Mac, not yet confirmed in Live.
 - Changed 2026-12-24: Character presets now include A Little, Ballad, Pop, A Lot and Hard Tune (Robot is now Hard Tune), and apply to captured notes in Play too.
