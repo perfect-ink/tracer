@@ -142,21 +142,66 @@ private:
 };
 
 /*
- The input a grain cut around `center` plays `offset` samples from its middle.
- A formant ratio other than 1 reads the grain faster or slower, which moves
- the formants.
+ Finds the same point of the cycle after the one at `center`, by comparing the
+ waveform around both. GrainAligner compares every sample at every lag; this
+ looks coarsely first, so a live buffer never has to wait for it.
  */
-template <typename Source>
-float grainSample(const Source& source, int64_t center, int64_t offset, double formantRatio) {
-    return std::fabs(formantRatio - 1.0) > 1.0e-4
-        ? source.readInterpolated((double)center + (double)offset * formantRatio)
-        : source.sampleAt(center + offset);
-}
+struct CycleMatcher {
+    // How far either side of the expected point it looks.
+    static double reach(double period) { return std::max(2.0, period * 0.06); }
+
+    template <typename Source>
+    static double next(const Source& source, double center, double period) {
+        const auto reference = (int64_t)std::llround(center);
+        const auto half = std::max<int64_t>(1, (int64_t)(period * 0.5));
+        const auto expected = (int64_t)std::llround(center + period);
+        const auto range = (int64_t)std::ceil(reach(period));
+        const auto coarse = std::max<int64_t>(1, (int64_t)(period / 64.0));
+
+        const auto match = [&](int64_t at, int64_t step) {
+            double dot = 0.0, power = 1.0e-9, referencePower = 1.0e-9;
+            for (int64_t i = -half; i <= half; i += step) {
+                const double x = source.sampleAt(reference + i);
+                const double y = source.sampleAt(at + i);
+                dot += x * y;
+                power += y * y;
+                referencePower += x * x;
+            }
+            return dot / std::sqrt(power * referencePower);
+        };
+        const auto strongest = [&](int64_t lo, int64_t hi, int64_t step) {
+            int64_t best = lo;
+            double bestMatch = -2.0;
+            for (int64_t at = lo; at <= hi; at += step) {
+                const double value = match(at, step);
+                if (value > bestMatch) {
+                    bestMatch = value;
+                    best = at;
+                }
+            }
+            return best;
+        };
+        int64_t best = strongest(expected - range, expected + range, coarse);
+        if (coarse > 1) {
+            best = strongest(best - coarse, best + coarse, 1);
+        }
+        const double before = match(best - 1, 1), peak = match(best, 1), after = match(best + 1, 1);
+        // The sound changed, or the peak lies outside the range: trust the period.
+        if (peak < 0.6 || before > peak || after > peak) {
+            return center + period;
+        }
+        const double curvature = before - 2.0 * peak + after;
+        const double fraction = curvature < 0.0 ? 0.5 * (before - after) / curvature : 0.0;
+        // `reference` is `center` rounded; put back what the rounding took.
+        return (double)best + fraction + (center - (double)reference);
+    }
+};
 
 /*
  Adds a two-period Hann grain cut around `center` into `out`, centred on
  `mark` (in samples from out[0]). Both can fall between samples; rounding
- them would make the pitch of high notes shake.
+ them would make the pitch of high notes shake. A formant ratio other than 1
+ reads the grain faster or slower, which moves the formants.
  */
 template <typename Source>
 void addGrain(const Source& source, double center, int64_t half, double formantRatio, float gain,

@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <random>
 #include <vector>
 
 namespace {
@@ -264,6 +265,27 @@ void testRendererCorrection() {
     check(near(detectHz(corrected, 0.6), 220.0, 1.0), "full pitch-centre correction pulls it onto A3");
 }
 
+// How alike the two least alike neighbouring cycles are between two times: 1
+// is identical, and roughness brings it down.
+double leastAlikeCycles(const std::vector<float>& out, double note, double from, double to) {
+    const auto period = (int64_t)std::llround(kRate / midiToHz(note));
+    double worst = 1.0;
+    for (int64_t at = (int64_t)(from * kRate); at < (int64_t)(to * kRate); at += 240) {
+        double best = 0.0;
+        for (int64_t lag = period - 12; lag <= period + 12; ++lag) {
+            double dot = 0.0, a = 0.0, b = 0.0;
+            for (int64_t i = at; i < at + period; ++i) {
+                dot += (double)out[(size_t)i] * out[(size_t)(i + lag)];
+                a += (double)out[(size_t)i] * out[(size_t)i];
+                b += (double)out[(size_t)(i + lag)] * out[(size_t)(i + lag)];
+            }
+            best = std::max(best, dot / std::sqrt(a * b + 1.0e-12));
+        }
+        worst = std::min(worst, best);
+    }
+    return worst;
+}
+
 // A vowel whose two strongest peaks per cycle are nearly equal, which used
 // to make playback flip between them and sound rough.
 void testRendererSmoothness() {
@@ -290,23 +312,45 @@ void testRendererSmoothness() {
     PsolaRenderer renderer;
     renderer.prepare(kRate, 512);
     const std::vector<float> out = renderSpan(renderer, *audio, *edits, seconds);
-    // Each cycle has to look like the one before it.
-    const auto period = (int64_t)std::llround(kRate / midiToHz(50.0));
-    double worst = 1.0;
-    for (int64_t at = (int64_t)(0.2 * kRate); at < (int64_t)(1.3 * kRate); at += 240) {
-        double best = 0.0;
-        for (int64_t lag = period - 12; lag <= period + 12; ++lag) {
-            double dot = 0.0, a = 0.0, b = 0.0;
-            for (int64_t i = at; i < at + period; ++i) {
-                dot += (double)out[(size_t)i] * out[(size_t)(i + lag)];
-                a += (double)out[(size_t)i] * out[(size_t)i];
-                b += (double)out[(size_t)(i + lag)] * out[(size_t)(i + lag)];
-            }
-            best = std::max(best, dot / std::sqrt(a * b + 1.0e-12));
-        }
-        worst = std::min(worst, best);
-    }
+    const double worst = leastAlikeCycles(out, 50.0, 0.2, 1.3);
     check(worst > 0.95, "corrected playback stays smooth on a vowel with two peaks per cycle");
+}
+
+// Low Latency used to follow the loudest sample of each cycle, which breath
+// moves around, and sounded rough.
+void testLowLatencySmoothness() {
+    for (const double note : {45.3, 60.3, 72.3}) {
+        const auto count = (size_t)(1.5 * kRate);
+        std::vector<float> input(count), output(count);
+        std::mt19937 random(3);
+        std::normal_distribution<double> breath(0.0, 0.01);
+        double phase = 0.0;
+        for (size_t i = 0; i < count; ++i) {
+            const double hz = midiToHz(note + 0.3 * std::sin(2.0 * M_PI * 5.5 * (double)i / kRate));
+            phase += 2.0 * M_PI * hz / kRate;
+            double sample = breath(random);
+            for (int harmonic = 1; harmonic * hz < 6000.0; ++harmonic) {
+                const auto formant = [&](double centre, double width) {
+                    const double away = (harmonic * hz - centre) / width;
+                    return 1.0 / (1.0 + away * away);
+                };
+                const double level = formant(750.0, 90.0) + 0.6 * formant(1200.0, 110.0) + 0.15 * formant(2700.0, 170.0);
+                sample += 0.25 * level / (0.3 + 0.7 * std::sqrt(harmonic)) * std::sin(harmonic * phase + 0.05 * harmonic * harmonic);
+            }
+            input[i] = (float)sample;
+        }
+        LiveCorrector corrector;
+        corrector.prepare(kRate, 512, true);
+        LiveCorrector::Settings settings;
+        settings.retuneMs = 0.0;
+        settings.gateDb = -60.0;
+        settings.midiNote = (int)note;
+        corrector.setSettings(settings);
+        for (size_t at = 0; at + 512 <= count; at += 512) {
+            corrector.process(&input[at], &output[at], 512, false);
+        }
+        check(leastAlikeCycles(output, std::floor(note), 0.3, 1.3) > 0.95, "Low Latency stays smooth on a breathy vowel");
+    }
 }
 
 // One long note that starts low and drifts used to come out as two.
@@ -1105,6 +1149,7 @@ int main() {
     testRendererPitchShift();
     testRendererCorrection();
     testRendererSmoothness();
+    testLowLatencySmoothness();
     testDriftingNoteStaysWhole();
     testSlidesArentNotes();
     testRendererTimeStretch();

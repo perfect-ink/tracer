@@ -47,7 +47,6 @@ public:
         mGrains.fill(Grain{});
         mStarted = false;
         mLocked = false;
-        mPolarity = 0;
     }
 
     // The output sample for `position`, with input heard up to position + delay.
@@ -55,10 +54,9 @@ public:
     float render(const Source& source, int64_t position, const Voice& voice) {
         const bool voiced = voice.period > 0.0;
         if (voiced) {
-            trackPeak(source, position + mDelay, voice.period);
+            trackCycle(source, position + mDelay, voice.period);
         } else {
             mLocked = false;
-            mPolarity = 0;
         }
         if (!mStarted) {
             mNextMark = (double)position;
@@ -66,17 +64,15 @@ public:
         }
 
         const double period = voiced ? voice.period : mUnvoicedPeriod;
-        const auto half = std::max<int64_t>(1, std::llround(period));
-        while (mNextMark - (double)half <= (double)position) {
-            const auto mark = (int64_t)std::llround(mNextMark);
+        while (mNextMark - period <= (double)position) {
             const double spacing = voiced ? std::clamp(period / voice.ratio, period * 0.25, period * 4.0) : period;
             Grain grain;
-            grain.mark = mark;
-            grain.half = half;
+            grain.mark = mNextMark;
+            grain.half = period;
             // When the period jumps, the grain is already due: fade it in from
             // here rather than starting partway up its window, which clicks.
-            grain.attack = std::clamp<int64_t>(mark - position + 1, 1, half);
-            grain.center = voiced ? centerFor(mark, period, voice.formant) : mark;
+            grain.attack = std::clamp(mNextMark - (double)position + 1.0, 1.0, period);
+            grain.center = voiced ? centerFor(mNextMark, period, voice.formant) : mNextMark;
             grain.formant = voiced ? voice.formant : 1.0;
             // Overlapping Hann grains sum to period / spacing.
             grain.gain = (float)(spacing / period);
@@ -87,52 +83,54 @@ public:
 
         float sum = 0.0f;
         for (const Grain& grain : mGrains) {
-            const int64_t offset = position - grain.mark;
-            const int64_t reach = offset < 0 ? grain.attack : grain.half;
-            if (std::llabs(offset) >= reach) {
+            const double offset = (double)position - grain.mark;
+            const double reach = offset < 0.0 ? grain.attack : grain.half;
+            if (std::fabs(offset) >= reach) {
                 continue;
             }
-            const auto window = (float)(0.5 + 0.5 * std::cos(M_PI * (double)offset / (double)reach));
-            sum += window * grain.gain * psola::grainSample(source, grain.center, offset, grain.formant);
+            const auto window = (float)(0.5 + 0.5 * std::cos(M_PI * offset / reach));
+            sum += window * grain.gain * source.readInterpolated(grain.center + offset * grain.formant);
         }
         return sum;
     }
 
 private:
+    // Marks and centres fall between samples: rounding them would make the
+    // pitch of high notes shake.
     struct Grain {
-        int64_t mark = 0;    // centre in the output
-        int64_t center = 0;  // centre in the input
-        int64_t half = 0;    // 0 = unused
-        int64_t attack = 0;  // samples from its start to `mark`, usually `half`
+        double mark = 0.0;    // centre in the output
+        double center = 0.0;  // centre in the input
+        double half = 0.0;    // 0 = unused
+        double attack = 0.0;  // samples from its start to `mark`, usually `half`
         double formant = 1.0;
         float gain = 0.0f;
     };
 
-    // Follows the strongest peak of each cycle once that cycle has been heard.
+    // readInterpolated() looks this many samples ahead.
+    static constexpr double kReadAhead = 2.0;
+
+    /*
+     Follows one point of the cycle. It starts on a peak, and moves on a cycle
+     once enough of the next one has been heard to line the two up.
+     */
     template <typename Source>
-    void trackPeak(const Source& source, int64_t newest, double period) {
+    void trackCycle(const Source& source, int64_t newest, double period) {
         if (!mLocked) {
-            mPeak = (double)psola::findPeak(source, newest - (int64_t)period, newest, mPolarity);
+            int polarity = 0;
+            mCycle = (double)psola::findPeak(source, newest - (int64_t)period, newest, polarity);
             mLocked = true;
             return;
         }
-        // A narrow search stops the lock hopping to a rival peak.
-        const double reach = period * 0.125;
-        while (mPeak + period + reach <= (double)newest) {
-            const double expected = mPeak + period;
-            const auto lo = (int64_t)std::ceil(expected - reach);
-            const auto hi = (int64_t)std::floor(expected + reach);
-            const int64_t found = psola::findPeak(source, lo, hi, mPolarity);
-            // A maximum at the edge is a slope, not a peak.
-            mPeak = found > lo && found < hi ? (double)found : expected;
+        const double reach = psola::CycleMatcher::reach(period);
+        while (mCycle + period * 1.5 + reach + kReadAhead <= (double)newest) {
+            mCycle = psola::CycleMatcher::next(source, mCycle, period);
         }
     }
 
-    // The cycle peak nearest `mark` whose grain never reads past the input.
-    int64_t centerFor(int64_t mark, double period, double formant) const {
-        const double ahead = std::min(period * 0.5, (double)mDelay - std::max(0.0, formant - 1.0) * period);
-        const double cycles = std::floor(((double)mark + ahead - mPeak) / period);
-        return (int64_t)std::floor(mPeak + cycles * period);
+    // The point nearest `mark` whose grain never reads past the input.
+    double centerFor(double mark, double period, double formant) const {
+        const double ahead = std::min(period * 0.5, (double)mDelay - kReadAhead - std::max(0.0, formant - 1.0) * period);
+        return mCycle + std::floor((mark + ahead - mCycle) / period) * period;
     }
 
     // Marks a quarter period apart (two octaves up) overlap eight grains, and
@@ -144,6 +142,5 @@ private:
     bool mStarted = false;
     double mNextMark = 0.0;
     bool mLocked = false;
-    double mPeak = 0.0;
-    int mPolarity = 0;
+    double mCycle = 0.0;
 };
