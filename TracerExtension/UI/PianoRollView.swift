@@ -59,7 +59,8 @@ struct PianoRollView: View {
     private var contentSize: CGSize {
         let lastNote = editor.notes.map(\.end).max() ?? 0
         let lastRegion = (editor.regions.map(\.end) + [editor.liveRegion?.end ?? 0]).max() ?? 0
-        return CGSize(width: layout.contentWidth(lastTime: max(lastNote, lastRegion)),
+        let loopEnd = editor.hostLoop?.upperBound ?? 0
+        return CGSize(width: layout.contentWidth(lastTime: max(lastNote, lastRegion, loopEnd)),
                       height: PianoRollLayout.contentHeight)
     }
 
@@ -202,7 +203,8 @@ struct PianoRollView: View {
                 }
             }
            } header: {
-            BarRuler(meter: editor.hostMeter, loop: editor.hostLoop, layout: layout, isScrubbing: $isScrubbing)
+            BarRuler(meter: editor.hostMeter, loop: editor.hostLoop, layout: layout, transport: editor.transport,
+                     isScrubbing: $isScrubbing)
                 .frame(width: contentSize.width, height: BarRuler.height)
            }
           }
@@ -688,32 +690,70 @@ private struct PlayheadFollower: View {
 /*
  Bar numbers along the top of the roll, matching the host's: bar 1 starts
  where the host's bar 1 does, at its tempo and time signature. The host's loop
- is tinted when it's on. With Tracer's
- script in Ableton Live, clicking or dragging along it moves Live's playhead.
+ is tinted when it's on. Clicking or dragging along it moves the host's
+ playhead, once the host is set up to let it; if the playhead doesn't follow,
+ it says how.
  */
 private struct BarRuler: View {
     static let height: CGFloat = 16
     let meter: HostMeter
     let loop: Range<Double>?
     let layout: PianoRollLayout
+    /// Not observed: only read once a move has had time to arrive.
+    let transport: TracerTransport
     @Binding var isScrubbing: Bool
-    @ObservedObject private var live = LiveLink.shared
     @GestureState private var isPressed = false
     @State private var isHovering = false
+    /// Where the playhead was before the press that's moving it.
+    @State private var pressPlayhead: Double?
+    @State private var landing: Task<Void, Never>?
+    /// Where along the ruler to explain why the playhead didn't move.
+    @State private var helpX: CGFloat?
     @Environment(\.voltaAccent) private var accent
     @Environment(\.voltaPalette) private var palette
 
     private var scrub: some Gesture {
         DragGesture(minimumDistance: 0)
             .updating($isPressed) { _, pressed, _ in pressed = true }
-            .onChanged { live.movePlayhead(toBeat: meter.beats(atSeconds: layout.seconds(atX: $0.location.x))) }
-            .onEnded { live.movePlayhead(toBeat: meter.beats(atSeconds: layout.seconds(atX: $0.location.x))) }
+            .onChanged {
+                if pressPlayhead == nil { pressPlayhead = transport.playhead }
+                movePlayhead(toX: $0.location.x)
+            }
+            .onEnded {
+                let target = movePlayhead(toX: $0.location.x)
+                checkLanding(target: target, from: pressPlayhead ?? transport.playhead, x: $0.location.x)
+                pressPlayhead = nil
+            }
+    }
+
+    @discardableResult
+    private func movePlayhead(toX x: CGFloat) -> Double {
+        let seconds = max(0, layout.seconds(atX: x))
+        PlayheadLink.shared.movePlayhead(toSeconds: seconds, beat: meter.beats(atSeconds: seconds))
+        return seconds
+    }
+
+    /// Once a move has had time to arrive, corrects one that landed off, or
+    /// says how to set up a host that didn't follow.
+    private func checkLanding(target: Double, from before: Double, x: CGFloat) {
+        landing?.cancel()
+        landing = Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            // While playing, the playhead moves anyway, so nothing can be told from it.
+            guard !Task.isCancelled, !transport.isMoving else { return }
+            let landed = transport.playhead
+            if abs(landed - before) > 1.0e-3 {
+                PlayheadLink.shared.playheadLanded(atSeconds: landed)
+            } else if abs(target - before) > 0.1, PlayheadLink.shared.takeNeedsHelp() {
+                helpX = x
+            }
+        }
     }
 
     var body: some View {
         Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(palette.canvas))
-            if live.isConnected, isHovering || isPressed {
+            if isHovering || isPressed {
                 context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(palette.text.opacity(0.08)))
             }
             if let loop {
@@ -741,25 +781,49 @@ private struct BarRuler: View {
                          with: .color(palette.text.opacity(0.12)))
         }
         .contentShape(Rectangle())
-        .gesture(scrub, including: live.isConnected ? .all : .none)
-        .onChange(of: isPressed) { _, pressed in isScrubbing = pressed }
+        .gesture(scrub)
+        .onChange(of: isPressed) { _, pressed in
+            isScrubbing = pressed
+            // A cancelled press never ends.
+            if !pressed { pressPlayhead = nil }
+        }
         .onContinuousHover { phase in
             switch phase {
             case .active:
                 isHovering = true
-                if live.isConnected { NSCursor.pointingHand.set() }
+                NSCursor.pointingHand.set()
             case .ended:
                 isHovering = false
-                if live.isConnected { NSCursor.arrow.set() }
+                NSCursor.arrow.set()
             }
         }
+        .popover(isPresented: Binding { helpX != nil } set: { if !$0 { helpX = nil } },
+                 attachmentAnchor: .rect(.rect(CGRect(x: helpX ?? 0, y: 0, width: 1, height: Self.height))),
+                 arrowEdge: .bottom) { PlayheadHelpView() }
         .task {
             while !Task.isCancelled {
-                live.check()
+                PlayheadLink.shared.check()
                 try? await Task.sleep(for: .seconds(1))
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// How to let Tracer move the playhead, shown when it didn't follow.
+private struct PlayheadHelpView: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Playhead didn't move?").font(.headline)
+            Text("**Logic Pro:** in Project Settings, Synchronization, MIDI, turn on Listen to MMC Input.")
+            Text("**Ableton Live:** choose Tracer as a Control Surface in Live's MIDI settings.")
+            Text("**Other DAWs:** turn on MIDI Machine Control (MMC) input, from Tracer Playhead.")
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+        .padding(16)
+        .frame(width: 300, alignment: .leading)
     }
 }
 

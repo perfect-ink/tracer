@@ -10,7 +10,7 @@ Messages, as SysEx (7D is the ID set aside for private use, 54 is "T"):
 - F0 7D 54 03 b4 b3 b2 b1 b0 F7: move the playhead to b, in 960ths of a
   quarter note from the start of the song, highest 7 bits first.
 
-`TracerExtension/Editor/LiveLink.swift` is the other end.
+`TracerExtension/Editor/PlayheadLink.swift` is the other end.
 """
 
 PORT_NAME = "Tracer Playhead"

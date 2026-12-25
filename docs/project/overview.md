@@ -13,7 +13,7 @@ Tracer is a macOS Audio Unit (AUv3) vocal pitch editor: it detects pitch and tur
 - `make help`: list every target.
 - `make clean`: remove `build/`.
 - `make rules` / `make rules-check`: sync or check the shared rules in `docs/rules/`.
-- `make test`: build and run the DSP unit tests in `Tests/` with the system C++ compiler, then the Live script's tests with `python3`, and on a Mac the tests of what undo keeps (`EditState`) with `swiftc`.
+- `make test`: build and run the DSP unit tests in `Tests/` with the system C++ compiler, then the Live script's tests with `python3`, and on a Mac the Swift tests (what undo keeps, `EditState`, and the messages that move the playhead, `MachineControl`) with `swiftc`.
 - `make live-script`: copy the script that lets Tracer move Live's playhead into Live's User Library (`LIVE_LIBRARY=path` if it isn't in `~/Music/Ableton`).
 
 Most of the Swift code has no tests. Check those changes with `make dev` by loading the AU in the host app (or a DAW).
@@ -27,5 +27,5 @@ Most of the Swift code has no tests. Check those changes with `make dev` by load
 - `TracerExtension/Common/`: AU plumbing (audio unit, buffered bus, view controller, parameter UI helpers).
 - `TracerApp/`: the standalone host, with an audio engine harness, a small record/play transport, the plugin's view and a virtual MIDI output.
 - `LiveScript/`: the Ableton Live control surface script (Python 3.7) that moves Live's playhead for Tracer.
-- `Tests/`: plain C++ unit tests for the DSP, Python ones for the Live script, and Swift ones for `EditState`.
+- `Tests/`: plain C++ unit tests for the DSP, Python ones for the Live script, and Swift ones for `EditState` and `MachineControl`.
 - `project.yml`: source of truth for targets and build settings. The `.xcodeproj` is generated from it.
