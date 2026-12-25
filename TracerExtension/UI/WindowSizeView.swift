@@ -76,7 +76,8 @@ final class WindowSizer: ObservableObject {
         settlesAt = Date(timeIntervalSinceNow: 1)
         hasChosen = false
         selected = WindowSize.saved
-        request(selected.size)
+        // A host that resizes the window itself also remembers its size.
+        if !hostResizes { request(selected.size) }
     }
 
     /// The host may size the view before showing it again, which isn't someone resizing it.
@@ -146,7 +147,7 @@ private struct WindowSizeView: View {
                         Toggle(size.name, isOn: Binding(get: { sizer.selected == size }, set: { _ in sizer.select(size) }))
                     }
                 }
-                .frame(width: 120)
+                .frame(width: 120, alignment: .leading)
             }
             if sizer.hasChosen {
                 Text("If the window looks cut off, close it and open it again.")
