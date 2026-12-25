@@ -14,6 +14,27 @@ struct NoteControlsView: View {
     private static let formant = KnobSpec(range: -12...12, defaultValue: 0, step: 0.5, unitSuffix: " st", showsSign: true)
 
     var body: some View {
+        HStack(spacing: 16) {
+            characterMenu
+            noteKnobs
+        }
+    }
+
+    /// Presets for how much correction the notes get, the same ones Live mode offers.
+    private var characterMenu: some View {
+        Menu("Character") {
+            ForEach(LiveCharacter.all) { character in
+                Button(character.name) { editor.apply(character) }
+                    .help(character.summary)
+            }
+        }
+        .fixedSize()
+        .disabled(editor.notes.isEmpty)
+        .help(editor.selection.isEmpty ? "Set how much correction all notes get" : "Set how much correction the selected notes get")
+    }
+
+    @ViewBuilder
+    private var noteKnobs: some View {
         if let first = editor.selectedNotes.first {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {

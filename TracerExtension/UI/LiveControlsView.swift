@@ -28,6 +28,7 @@ struct LiveControlsView: View {
                     Menu("Character") {
                         ForEach(LiveCharacter.all) { character in
                             Button(character.name) { apply(character) }
+                                .help(character.summary)
                         }
                     }
                     .fixedSize()

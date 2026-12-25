@@ -575,6 +575,19 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         return key < 0 ? nil : (key % 12, key >= 12)
     }
 
+    /// Sets the selected notes (all notes when none are selected) to a character.
+    func apply(_ character: LiveCharacter) {
+        guard !notes.isEmpty else { return }
+        checkpoint()
+        let all = selection.isEmpty
+        notes = notes.map { note in
+            guard all || selection.contains(note.id) else { return note }
+            var changed = note
+            character.apply(to: &changed)
+            return changed
+        }
+    }
+
     /// Names the key that chosen notes (bit 0 = C) make, such as "C major or
     /// A minor", or the keys that hold them all ("Fits C major, G major");
     /// nil for fewer than three notes.
