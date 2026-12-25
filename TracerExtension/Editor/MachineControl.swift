@@ -6,7 +6,7 @@ import Foundation
 /// The message holds a timecode, and Tracer can't ask which frame rate the
 /// project uses or what timecode its bar 1 has. It starts from Logic's usual
 /// ones (25 frames, bar 1 at 01:00:00:00) and corrects itself from where the
-/// playhead landed; see `learn(sent:landed:)`.
+/// playhead landed; see `learn(sent:landed:isPlaying:)`.
 struct MachineControl: Equatable {
     struct FrameRate: Equatable {
         /// Frames counted in each second of timecode.
@@ -24,12 +24,28 @@ struct MachineControl: Equatable {
     static let rates = [FrameRate(counted: 25, real: 25), FrameRate(counted: 24, real: 24),
                         FrameRate(counted: 30, real: 30), FrameRate(counted: 24, real: 24 / 1.001),
                         FrameRate(counted: 30, real: 30 / 1.001)]
+    private static let usualStart = 3600
     /// How far off a landing may be and still fit a frame rate, in seconds.
     private static let tolerance = 0.03
+    /// The same while playing, when the moment the move arrived isn't known exactly.
+    private static let playingTolerance = 1.5
 
-    private(set) var rate = Self.rates[0]
-    /// The timecode where the song starts, in whole seconds.
-    private(set) var startSeconds = 3600
+    /// How a project counts: its frame rate, and the timecode where the song
+    /// starts, in whole seconds.
+    private struct Clock: Equatable {
+        var rate = MachineControl.rates[0]
+        var startSeconds = MachineControl.usualStart
+    }
+
+    private var clock = Clock()
+    /// The last clock a landing agreed with, to go back to when a guess fails.
+    private var trusted = Clock()
+    /// How far into guessing where the song starts: 0 not guessing, 1 a start
+    /// worked out from one landing, 2 the other usual start.
+    private var guess = 0
+
+    var rate: FrameRate { clock.rate }
+    var startSeconds: Int { clock.startSeconds }
 
     /// The timecode of a point in the song, to the nearest frame.
     func timecode(atSeconds seconds: Double) -> Timecode {
@@ -47,33 +63,54 @@ struct MachineControl: Equatable {
     }
 
     /// Works out the project's frame rate and starting timecode from where the
-    /// playhead went, in seconds from the song's start. Returns whether
-    /// anything changed, so the move can be sent again. A landing that fits
-    /// nothing is ignored: something else moved the playhead.
-    mutating func learn(sent: Timecode, landed: Double) -> Bool {
-        if abs(Self.landing(of: sent, rate: rate, start: startSeconds) - landed) <= Self.tolerance { return false }
-        // The same start with another frame rate is likelier than a new start.
-        var best: (rate: FrameRate, start: Int, error: Double)?
-        for candidate in Self.rates {
-            let error = abs(Self.landing(of: sent, rate: candidate, start: startSeconds) - landed)
-            if error <= Self.tolerance, error < best?.error ?? .infinity { best = (candidate, startSeconds, error) }
+    /// playhead went, in seconds from the song's start. While playing, `landed`
+    /// is where it went before it played on. Returns whether to send the move
+    /// again, and then where that lands says whether the guess was right.
+    mutating func learn(sent: Timecode, landed: Double, isPlaying: Bool = false) -> Bool {
+        let late = landed - Self.landing(of: sent, on: clock)
+        if abs(late) <= (isPlaying ? Self.playingTolerance : Self.tolerance) {
+            trusted = clock
+            guess = 0
+            return false
         }
-        if best == nil {
-            for candidate in [rate] + Self.rates {
-                let off = Self.landing(of: sent, rate: candidate, start: startSeconds) - landed
-                let start = startSeconds + Int(off.rounded())
-                guard start >= 0 else { continue }
-                let error = abs(Self.landing(of: sent, rate: candidate, start: start) - landed)
-                if error <= Self.tolerance, error < best?.error ?? .infinity { best = (candidate, start, error) }
+        if !isPlaying {
+            // The same start with another frame rate is likelier than a new start.
+            if let fit = Self.closest(Self.rates.map { Clock(rate: $0, startSeconds: startSeconds) }, sent, landed) {
+                clock = fit
+                return true
+            }
+            let shifted = Self.rates.map { rate in
+                let off = Self.landing(of: sent, on: Clock(rate: rate, startSeconds: startSeconds)) - landed
+                return Clock(rate: rate, startSeconds: startSeconds + Int(off.rounded()))
+            }
+            if guess == 0, let fit = Self.closest(shifted.filter { $0.startSeconds >= 0 }, sent, landed) {
+                clock = fit
+                guess = 1
+                return true
             }
         }
-        guard let best else { return false }
-        rate = best.rate
-        startSeconds = best.start
-        return true
+        // Far off: try the other usual start. A DAW that stops at the song's
+        // start or end doesn't show by how much it was off. While playing, an
+        // early landing may just be a loop going round.
+        let otherStart = late > Self.playingTolerance ? 0 : Self.usualStart
+        if guess < 2, late > Self.playingTolerance || !isPlaying, startSeconds != otherStart {
+            clock = Clock(rate: trusted.rate, startSeconds: otherStart)
+            guess = 2
+            return true
+        }
+        // Something else moved the playhead.
+        clock = trusted
+        guess = 0
+        return false
     }
 
-    private static func landing(of timecode: Timecode, rate: FrameRate, start: Int) -> Double {
-        Double((timecode.wholeSeconds - start) * rate.counted + timecode.frames) / rate.real
+    /// The clock that puts `sent` nearest to where the playhead landed, if any does.
+    private static func closest(_ clocks: [Clock], _ sent: Timecode, _ landed: Double) -> Clock? {
+        func error(_ clock: Clock) -> Double { abs(landing(of: sent, on: clock) - landed) }
+        return clocks.filter { error($0) <= tolerance }.min { error($0) < error($1) }
+    }
+
+    private static func landing(of timecode: Timecode, on clock: Clock) -> Double {
+        Double((timecode.wholeSeconds - clock.startSeconds) * clock.rate.counted + timecode.frames) / clock.rate.real
     }
 }

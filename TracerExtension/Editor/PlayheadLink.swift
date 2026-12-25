@@ -15,8 +15,8 @@ final class PlayheadLink {
     /// Whether Live's script is there and answering.
     private var isLive = false
     private var machineControl = MachineControl()
-    /// The last machine control move: where to, and as which timecode.
-    private var lastLocate: (seconds: Double, timecode: MachineControl.Timecode)?
+    /// The last machine control move: where to, as which timecode, and when.
+    private var lastLocate: (seconds: Double, timecode: MachineControl.Timecode, time: CFTimeInterval)?
     /// Whether to explain the setup if the playhead doesn't follow: once, and
     /// not after it has followed.
     private var needsHelp = true
@@ -68,9 +68,7 @@ final class PlayheadLink {
             lastLocate = nil
             output.send(Self.move(toBeat: beat))
         } else {
-            let timecode = machineControl.timecode(atSeconds: seconds)
-            lastLocate = (seconds, timecode)
-            output.send(MachineControl.locate(to: timecode))
+            locate(toSeconds: seconds)
         }
         isWaiting = true
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.sendInterval) { [weak self] in
@@ -83,18 +81,31 @@ final class PlayheadLink {
         }
     }
 
-    /// Tells the link where a stopped playhead ended up after a move, so the
-    /// timecode can be corrected and the move sent again if it was off.
-    func playheadLanded(atSeconds landed: Double) {
-        needsHelp = false
-        guard !isLive, let locate = lastLocate else { return }
+    /// Tells the link where the playhead is a moment after a move, so the
+    /// timecode can be corrected. Returns whether the move was sent again, and
+    /// so whether to come back with where that one landed.
+    func playheadLanded(atSeconds playhead: Double, isPlaying: Bool) -> Bool {
+        if !isPlaying { needsHelp = false }
+        guard !isLive, let last = lastLocate else { return false }
         lastLocate = nil
-        guard machineControl.learn(sent: locate.timecode, landed: landed) else { return }
-        output.send(MachineControl.locate(to: machineControl.timecode(atSeconds: locate.seconds)))
+        let landed = isPlaying ? playhead - (CACurrentMediaTime() - last.time) : playhead
+        guard machineControl.learn(sent: last.timecode, landed: landed, isPlaying: isPlaying) else { return false }
+        locate(toSeconds: last.seconds)
+        return true
     }
 
-    /// Whether to explain the setup now. True only once.
-    func takeNeedsHelp() -> Bool {
+    private func locate(toSeconds seconds: Double) {
+        let timecode = machineControl.timecode(atSeconds: seconds)
+        lastLocate = (seconds, timecode, CACurrentMediaTime())
+        output.send(MachineControl.locate(to: timecode))
+    }
+
+    /// Tells the link that a stopped playhead didn't move at all. Returns
+    /// whether to explain the setup, which is true only once.
+    func playheadStayed() -> Bool {
+        // What was learned may be from another project, so start over.
+        machineControl = MachineControl()
+        lastLocate = nil
         defer { needsHelp = false }
         return needsHelp
     }

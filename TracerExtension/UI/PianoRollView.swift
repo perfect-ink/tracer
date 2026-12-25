@@ -716,7 +716,10 @@ private struct BarRuler: View {
         DragGesture(minimumDistance: 0)
             .updating($isPressed) { _, pressed, _ in pressed = true }
             .onChanged {
-                if pressPlayhead == nil { pressPlayhead = transport.playhead }
+                if pressPlayhead == nil {
+                    pressPlayhead = transport.playhead
+                    landing?.cancel()
+                }
                 movePlayhead(toX: $0.location.x)
             }
             .onEnded {
@@ -738,14 +741,17 @@ private struct BarRuler: View {
     private func checkLanding(target: Double, from before: Double, x: CGFloat) {
         landing?.cancel()
         landing = Task {
-            try? await Task.sleep(for: .milliseconds(400))
-            // While playing, the playhead moves anyway, so nothing can be told from it.
-            guard !Task.isCancelled, !transport.isMoving else { return }
-            let landed = transport.playhead
-            if abs(landed - before) > 1.0e-3 {
-                PlayheadLink.shared.playheadLanded(atSeconds: landed)
-            } else if abs(target - before) > 0.1, PlayheadLink.shared.takeNeedsHelp() {
-                helpX = x
+            // A corrected move is checked again; four covers every guess.
+            for attempt in 0..<4 {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { return }
+                let landed = transport.playhead, isPlaying = transport.isMoving
+                // While playing, the playhead moves whether or not the host followed.
+                if attempt == 0, !isPlaying, abs(landed - before) <= 1.0e-3 {
+                    if abs(target - before) > 0.1, PlayheadLink.shared.playheadStayed() { helpX = x }
+                    return
+                }
+                guard PlayheadLink.shared.playheadLanded(atSeconds: landed, isPlaying: isPlaying) else { return }
             }
         }
     }
