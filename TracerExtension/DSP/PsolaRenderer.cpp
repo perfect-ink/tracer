@@ -90,7 +90,7 @@ void PsolaRenderer::render(const TimelineAudio& audio, const EditSnapshot& edits
         // Playback started or jumped: begin a fresh mark train here.
         std::fill(mAccumulator.begin(), mAccumulator.end(), 0.0f);
         mNextMark = (double)timelineStart;
-        mPolarity = 0;
+        mAligner.unlock();
         mStarted = true;
         snapSmoothers = true;
     }
@@ -118,9 +118,10 @@ void PsolaRenderer::render(const TimelineAudio& audio, const EditSnapshot& edits
 
         Target target = targetAt(audio, edits, outputSeconds, source, sung);
         if (!voiced) {
-            target.shiftSemitones = 0.0;
+            // The shift keeps easing to the note's tuning through a consonant,
+            // so the vowel after it starts in tune. Unvoiced grains ignore it.
             target.vibratoShift = 0.0;
-            mPolarity = 0;
+            mAligner.unlock();
         }
 
         if (snapSmoothers) {
@@ -142,15 +143,13 @@ void PsolaRenderer::render(const TimelineAudio& audio, const EditSnapshot& edits
                                          analysisPeriod * 0.25, analysisPeriod * 4.0);
         }
 
-        const int64_t center = voiced
-            ? psola::findPeak(audio, (int64_t)std::llround(source) - half / 2, (int64_t)std::llround(source) + half / 2, mPolarity)
-            : (int64_t)std::llround(source);
+        const double center = voiced ? mAligner.place(audio, source, analysisPeriod) : source;
 
         // Overlapping Hann grains sum to analysis/synthesis period, so scale
         // by the inverse to keep the level steady across pitch ratios.
         const float gain = (float)(synthesisPeriod / analysisPeriod * mGain);
         psola::addGrain(audio, center, half, mFormant, gain, mAccumulator.data(),
-                        std::llround(mark) - half - timelineStart, accumulatorSize);
+                        mark - (double)timelineStart, accumulatorSize);
 
         mNextMark += synthesisPeriod;
     }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -34,6 +35,112 @@ int64_t findPeak(const Source& source, int64_t lo, int64_t hi, int& polarity) {
     return best;
 }
 
+// 4-point Hermite interpolation between y1 and y2.
+inline float hermite(float y0, float y1, float y2, float y3, float fraction) {
+    const float c1 = 0.5f * (y2 - y0);
+    const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+    const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    return ((c3 * fraction + c2) * fraction + c1) * fraction + y1;
+}
+
+/*
+ Chooses where each voiced grain is cut, so every grain sits at the same point
+ of its cycle as the one before. The strongest peak alone can't do that: many
+ vowels have two nearly equal peaks per cycle, and flipping between them
+ sounds rough. So the first grain goes on a peak, and each one after it goes
+ where the waveform best matches the previous grain, a whole number of
+ periods on.
+ */
+class GrainAligner {
+public:
+    void unlock() { mLocked = false; }
+
+    // The centre, near `wanted`, for a grain of a voice with `period` samples per cycle.
+    template <typename Source>
+    double place(const Source& source, double wanted, double period) {
+        const auto half = std::max<int64_t>(1, std::llround(period));
+        const auto middle = (int64_t)std::llround(wanted);
+        if (!mLocked) {
+            int polarity = 0;
+            mCenter = (double)findPeak(source, middle - half / 2, middle + half / 2, polarity);
+            mLocked = true;
+            return mCenter;
+        }
+        const double cycles = std::round((wanted - mCenter) / period);
+        if (cycles == 0.0) {
+            return mCenter;  // the same cycle again
+        }
+        const auto reference = (int64_t)std::llround(mCenter);
+        const double predicted = mCenter + cycles * period;
+        if (std::fabs(cycles) <= kMaxCycles) {
+            const auto near = (int64_t)std::llround(predicted);
+            const auto reach = std::max<int64_t>(2, (int64_t)std::ceil(period * kSearch));
+            double match = 0.0;
+            const double found = bestMatch(source, reference, near - reach, near + reach, half, match);
+            if (match >= kGoodMatch) {
+                mCenter = found;
+                return mCenter;
+            }
+        }
+        // Playback jumped, or the sound changed: line up as well as possible.
+        double match = 0.0;
+        mCenter = bestMatch(source, reference, middle - half / 2, middle + half / 2, half, match);
+        return mCenter;
+    }
+
+private:
+    static constexpr double kSearch = 0.12;     // of a period, either side of the predicted centre
+    static constexpr double kGoodMatch = 0.6;   // correlation, 1 = identical
+    static constexpr double kMaxCycles = 3.0;
+
+    // Where in [lo, hi] a cycle matches the one around `reference` best, to a
+    // fraction of a sample. `match` gets the correlation there.
+    template <typename Source>
+    static double bestMatch(const Source& source, int64_t reference, int64_t lo, int64_t hi, int64_t cycle, double& match) {
+        const int64_t reach = cycle / 2;
+        double referencePower = 1.0e-9;
+        for (int64_t i = -reach; i <= reach; ++i) {
+            const double x = source.sampleAt(reference + i);
+            referencePower += x * x;
+        }
+        const auto correlation = [&](int64_t at) {
+            double dot = 0.0, power = 1.0e-9;
+            for (int64_t i = -reach; i <= reach; ++i) {
+                const double y = source.sampleAt(at + i);
+                dot += (double)source.sampleAt(reference + i) * y;
+                power += y * y;
+            }
+            return dot / std::sqrt(power * referencePower);
+        };
+        int64_t best = lo;
+        double before = -1.0, peak = -2.0, after = -1.0, last = -1.0;
+        bool wantsAfter = false;
+        for (int64_t at = lo; at <= hi; ++at) {
+            const double value = correlation(at);
+            if (wantsAfter) {
+                after = value;
+                wantsAfter = false;
+            }
+            if (value > peak) {
+                before = last;
+                peak = value;
+                best = at;
+                wantsAfter = true;
+            }
+            last = value;
+        }
+        match = peak;
+        // A parabola through the peak and its neighbours, when it has both.
+        const double curvature = before - 2.0 * peak + after;
+        const double fraction = best > lo && best < hi && curvature < 0.0
+            ? std::clamp(0.5 * (before - after) / curvature, -0.5, 0.5) : 0.0;
+        return (double)best + fraction;
+    }
+
+    bool mLocked = false;
+    double mCenter = 0.0;
+};
+
 /*
  The input a grain cut around `center` plays `offset` samples from its middle.
  A formant ratio other than 1 reads the grain faster or slower, which moves
@@ -47,21 +154,23 @@ float grainSample(const Source& source, int64_t center, int64_t offset, double f
 }
 
 /*
- Adds a two-period Hann grain cut around `center` into `out`, where
- out[outBase + half] lines up with the centre.
+ Adds a two-period Hann grain cut around `center` into `out`, centred on
+ `mark` (in samples from out[0]). Both can fall between samples; rounding
+ them would make the pitch of high notes shake.
  */
 template <typename Source>
-void addGrain(const Source& source, int64_t center, int64_t half, double formantRatio, float gain,
-              float* out, int64_t outBase, int64_t outSize) {
-    const int64_t grainLength = half * 2 + 1;
-    const double windowStep = 2.0 * M_PI / (double)(grainLength - 1);
-    for (int64_t i = 0; i < grainLength; ++i) {
-        const int64_t outIndex = outBase + i;
-        if (outIndex < 0 || outIndex >= outSize) {
-            continue;
-        }
-        const float window = (float)(0.5 - 0.5 * std::cos(windowStep * (double)i));
-        out[outIndex] += grainSample(source, center, i - half, formantRatio) * window * gain;
+void addGrain(const Source& source, double center, int64_t half, double formantRatio, float gain,
+              float* out, double mark, int64_t outSize) {
+    const auto first = std::max<int64_t>(0, (int64_t)std::ceil(mark - (double)half));
+    const auto last = std::min<int64_t>(outSize - 1, (int64_t)std::floor(mark + (double)half));
+    const double windowStep = M_PI / (double)half;
+    const bool aligned = std::fabs(formantRatio - 1.0) <= 1.0e-4 && std::floor(center - mark) == center - mark;
+    for (int64_t i = first; i <= last; ++i) {
+        const double offset = (double)i - mark;
+        const float window = (float)(0.5 + 0.5 * std::cos(windowStep * offset));
+        const float sample = aligned ? source.sampleAt((int64_t)std::llround(center + offset))
+                                     : source.readInterpolated(center + offset * formantRatio);
+        out[i] += sample * window * gain;
     }
 }
 

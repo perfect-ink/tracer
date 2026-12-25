@@ -264,6 +264,72 @@ void testRendererCorrection() {
     check(near(detectHz(corrected, 0.6), 220.0, 1.0), "full pitch-centre correction pulls it onto A3");
 }
 
+// A vowel whose two strongest peaks per cycle are nearly equal, which used
+// to make playback flip between them and sound rough.
+void testRendererSmoothness() {
+    const double seconds = 1.5, note = 50.3;
+    const int64_t count = (int64_t)(seconds * kRate);
+    std::vector<float> samples((size_t)count);
+    double phase = 0.0;
+    for (int64_t i = 0; i < count; ++i) {
+        const double t = (double)i / kRate;
+        phase += 2.0 * M_PI * midiToHz(note + 0.3 * std::sin(2.0 * M_PI * 5.5 * t)) / kRate;
+        const double wobble = 0.02 * std::sin(2.0 * M_PI * 3.1 * t);
+        samples[(size_t)i] = (float)((0.06 + wobble) * std::sin(phase) + 0.4 * std::sin(2.0 * phase) + 0.1 * std::sin(5.0 * phase));
+    }
+    auto audio = std::make_unique<TimelineAudio>();
+    audio->loadAudio(0, samples.data(), count);
+    for (int64_t hop = 0; hop * TimelineAudio::kHopSize < count; ++hop) {
+        const double t = (double)(hop * TimelineAudio::kHopSize) / kRate;
+        audio->writeCurve(hop, (float)(note + 0.3 * std::sin(2.0 * M_PI * 5.5 * t)));
+    }
+    auto edits = singleNote(0.0, seconds, 0.0, seconds, 50.0, note, seconds);
+    edits->notes[0].centerAmount = 1.0f;
+    edits->notes[0].driftAmount = 0.7f;
+    edits->notes[0].vibratoAmount = 0.0f;
+    PsolaRenderer renderer;
+    renderer.prepare(kRate, 512);
+    const std::vector<float> out = renderSpan(renderer, *audio, *edits, seconds);
+    // Each cycle has to look like the one before it.
+    const auto period = (int64_t)std::llround(kRate / midiToHz(50.0));
+    double worst = 1.0;
+    for (int64_t at = (int64_t)(0.2 * kRate); at < (int64_t)(1.3 * kRate); at += 240) {
+        double best = 0.0;
+        for (int64_t lag = period - 12; lag <= period + 12; ++lag) {
+            double dot = 0.0, a = 0.0, b = 0.0;
+            for (int64_t i = at; i < at + period; ++i) {
+                dot += (double)out[(size_t)i] * out[(size_t)(i + lag)];
+                a += (double)out[(size_t)i] * out[(size_t)i];
+                b += (double)out[(size_t)(i + lag)] * out[(size_t)(i + lag)];
+            }
+            best = std::max(best, dot / std::sqrt(a * b + 1.0e-12));
+        }
+        worst = std::min(worst, best);
+    }
+    check(worst > 0.95, "corrected playback stays smooth on a vowel with two peaks per cycle");
+}
+
+// One long note that starts low and drifts used to come out as two.
+void testDriftingNoteStaysWhole() {
+    const double seconds = 1.6;
+    std::vector<float> samples((size_t)(seconds * kRate), 0.0f);
+    double phase = 0.0;
+    for (size_t i = (size_t)(0.2 * kRate); i < (size_t)(1.4 * kRate); ++i) {
+        const double t = (double)i / kRate - 0.2;
+        const double pitch = 59.7 + 0.4 * (t / 1.2 - 0.5) - 0.8 * std::max(0.0, 1.0 - t / 0.05);
+        phase += 2.0 * M_PI * midiToHz(pitch) / kRate;
+        samples[i] = (float)(0.3 * std::sin(phase) + 0.2 * std::sin(2.0 * phase));
+    }
+    OfflineTracer tracer;
+    tracer.trace(samples.data(), (int64_t)samples.size(), kRate, 0, TraceOptions{});
+    std::vector<TraceEvent> events;
+    for (int32_t i = 0; i < tracer.eventCount(); ++i) {
+        events.push_back(tracer.eventAt(i));
+    }
+    const auto notes = synthvocal::notesIn(events);
+    check(notes.size() == 1 && std::lround(notes[0].pitch) == 60, "a long note that drifts is traced as one note");
+}
+
 void testRendererTimeStretch() {
     auto audio = std::make_unique<TimelineAudio>();
     recordTone(*audio, 57.0, 1.0);
@@ -957,6 +1023,8 @@ int main() {
     testNoteDetectionInput();
     testRendererPitchShift();
     testRendererCorrection();
+    testRendererSmoothness();
+    testDriftingNoteStaysWhole();
     testRendererTimeStretch();
     testRendererPassThrough();
     testRendererVibratoAndTransition();

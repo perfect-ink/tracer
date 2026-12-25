@@ -1,8 +1,9 @@
 import SwiftUI
 import VoltaNative
 
-/// Knobs for the selected notes. Each knob shows the first selected note's
-/// value and sets it on every selected note.
+/// Character and the knobs for the selected notes, or for the whole take when
+/// none are selected (notes captured later get the same settings). Each knob
+/// shows the first selected note's value and sets it on every selected note.
 struct NoteControlsView: View {
     @ObservedObject var editor: TracerEditor
 
@@ -13,65 +14,70 @@ struct NoteControlsView: View {
                                              displayScale: 1000, unitSuffix: " ms")
     private static let formant = KnobSpec(range: -12...12, defaultValue: 0, step: 0.5, unitSuffix: " st", showsSign: true)
 
+    /// The note whose values the knobs show; for the whole take, a stand-in with its settings.
+    private var shown: TracedNote {
+        if let first = editor.selectedNotes.first { return first }
+        var note = TracedNote(sourceStart: 0, sourceEnd: 1, center: 60).corrected(by: editor.takeCorrection)
+        note.gainDb = editor.notes.first?.gainDb ?? 0
+        return note
+    }
+
     var body: some View {
         HStack(spacing: 16) {
-            characterMenu
-            noteKnobs
-        }
-    }
-
-    /// Presets for how much correction the notes get, the same ones Live mode offers.
-    private var characterMenu: some View {
-        Menu("Character") {
-            ForEach(LiveCharacter.all) { character in
-                Button(character.name) { editor.apply(character) }
-                    .help(character.summary)
+            VStack(alignment: .leading, spacing: 8) {
+                CharacterMenu(current: characterName, offersNone: true) { editor.apply($0?.correction ?? .asSung) }
+                    .help(editor.selection.isEmpty
+                          ? "Set the knobs beside it for every note, and for notes you capture later"
+                          : "Set the knobs beside it for the selected notes")
+                noteName
             }
+            .frame(width: 170, alignment: .leading)
+            knob("Pitch Center", spec: Self.percent, value: shown.centerAmount) { $0.centerAmount = $1 }
+            knob("Pitch Drift", spec: Self.percent, value: shown.driftAmount) { $0.driftAmount = $1 }
+            knob("Vibrato", spec: Self.vibrato, value: shown.vibratoAmount) { $0.vibratoAmount = $1 }
+            knob("Transition", spec: Self.transition, value: shown.transitionSeconds) { $0.transitionSeconds = $1 }
+            knob("Formant", spec: Self.formant, value: shown.formantSemitones) { $0.formantSemitones = $1 }
+            // Set apart: Character leaves it alone.
+            knob("Gain", spec: Self.gain, value: shown.gainDb) { $0.gainDb = $1 }
+                .padding(.leading, 16)
         }
-        .fixedSize()
-        .disabled(editor.notes.isEmpty)
-        .help(editor.selection.isEmpty ? "Set how much correction all notes get" : "Set how much correction the selected notes get")
     }
 
-    @ViewBuilder
-    private var noteKnobs: some View {
-        if let first = editor.selectedNotes.first {
-            HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(editor.selection.count == 1 ? TracedNote.name(ofPitch: first.pitch) : "\(editor.selection.count) notes")
-                        .font(.system(size: 13, weight: .medium))
-                    Text(String(format: "Sung %@", TracedNote.name(ofPitch: first.center)))
+    private var characterName: String? {
+        let selected = editor.selectedNotes
+        let correction = shown.correction
+        guard selected.allSatisfy({ $0.correction == correction }) else { return nil }
+        return correction == .asSung ? CharacterMenu.none : LiveCharacter.named(for: correction)
+    }
+
+    /// Which notes the knobs change.
+    private var noteName: some View {
+        HStack(spacing: 6) {
+            if let first = editor.selectedNotes.first {
+                Text(editor.selection.count == 1 ? TracedNote.name(ofPitch: first.pitch) : "\(editor.selection.count) notes")
+                    .font(.system(size: 13, weight: .medium))
+                if editor.selectionHasDrawing {
+                    Button("Reset Drawn Pitch") { editor.resetDrawnPitch() }
+                        .buttonStyle(.voltaLink)
+                        .help("Put the selected notes back on their traced pitch")
+                } else if editor.selection.count == 1 {
+                    Text("Sung \(TracedNote.name(ofPitch: first.center))")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                    if editor.selectionHasDrawing {
-                        // Under the name, so the knob row stays narrow enough for small windows.
-                        Button("Reset Drawn Pitch") { editor.resetDrawnPitch() }
-                            .buttonStyle(.voltaLink)
-                            .help("Put the selected notes back on their traced pitch")
-                            .padding(.top, 4)
-                    }
                 }
-                .frame(width: 120, alignment: .leading)
-                knob("Pitch Center", spec: Self.percent, value: first.centerAmount) { $0.centerAmount = $1 }
-                knob("Pitch Drift", spec: Self.percent, value: first.driftAmount) { $0.driftAmount = $1 }
-                knob("Vibrato", spec: Self.vibrato, value: first.vibratoAmount) { $0.vibratoAmount = $1 }
-                knob("Transition", spec: Self.transition, value: first.transitionSeconds) { $0.transitionSeconds = $1 }
-                knob("Gain", spec: Self.gain, value: first.gainDb) { $0.gainDb = $1 }
-                knob("Formant", spec: Self.formant, value: first.formantSemitones) { $0.formantSemitones = $1 }
+            } else {
+                Text("All notes")
+                    .font(.system(size: 13, weight: .medium))
             }
-        } else {
-            Text("Select notes to adjust them. Drag to move, drag an edge to stretch, double-click to split.")
-                .font(.system(size: 11))
-                .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(.secondary)
         }
+        .lineLimit(1)
     }
 
     private func knob(_ label: String, spec: KnobSpec, value: Double,
                       apply: @escaping (inout TracedNote, Double) -> Void) -> some View {
         VoltaKnob(label, spec: spec, value: Binding(
             get: { value },
-            set: { newValue in editor.updateSelected(coalescing: label) { apply(&$0, newValue) } }
+            set: { newValue in editor.updateNotes(coalescing: label) { apply(&$0, newValue) } }
         ))
     }
 }

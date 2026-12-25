@@ -337,6 +337,51 @@ extension Array where Element == TracedNote {
         return result
     }
 
+    /// The correction every note has, or nil when they differ or there are none.
+    var sharedCorrection: NoteCorrection? {
+        guard let first else { return nil }
+        return allSatisfy { $0.correction == first.correction } ? first.correction : nil
+    }
+
+    /*
+     Lengthens notes that an earlier pass cut off, because it began or ended
+     partway through them, to where a later pass heard them reach. Only notes
+     that touch the edge of what was `captured`, and haven't been moved,
+     stretched, repitched or drawn on. Returns the ids of the notes it changed.
+     */
+    mutating func completeCutOffNotes(from traced: [TracedNote], taken: [RecordedRegion],
+                                      captured: [RecordedRegion]) -> [UUID] {
+        let nearEdge = 0.05   // how close to an edge a cut-off note ends
+        let worthwhile = 0.06 // the least it has to gain
+        var changed: [UUID] = []
+        for index in indices where self[index].isWhereTraced {
+            let note = self[index]
+            guard let whole = traced.first(where: {
+                $0.sourceStart < note.sourceEnd && $0.sourceEnd > note.sourceStart && abs($0.center - note.center) < 1
+            }) else { continue }
+            var start = note.sourceStart, end = note.sourceEnd
+            if captured.contains(where: { abs($0.end - end) < nearEdge }) {
+                let limit = taken.first { $0.start >= end }?.start ?? .infinity
+                let reached = Swift.min(whole.sourceEnd, limit)
+                if reached - end >= worthwhile { end = reached }
+            }
+            if captured.contains(where: { abs($0.start - start) < nearEdge }) {
+                let limit = taken.last { $0.end <= start }?.end ?? 0
+                let reached = Swift.max(whole.sourceStart, limit)
+                if start - reached >= worthwhile { start = reached }
+            }
+            guard start != note.sourceStart || end != note.sourceEnd else { continue }
+            self[index].sourceStart = start
+            self[index].sourceEnd = end
+            self[index].start = start
+            self[index].end = end
+            self[index].center = whole.center
+            self[index].pitch = whole.center.rounded()
+            changed.append(note.id)
+        }
+        return changed
+    }
+
     /// Removes notes whose sung audio overlaps `region`, except those in `keeping`.
     func removingNotes(sungIn region: RecordedRegion, keeping: Set<UUID>) -> [TracedNote] {
         filter { note in

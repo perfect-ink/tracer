@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "EditModel.hpp"
+#include "PsolaGrain.hpp"
 #include "TimelineAudio.hpp"
 
 /*
@@ -73,7 +74,7 @@ private:
     bool mStarted = false;
     int64_t mExpectedStart = 0;
     double mNextMark = 0.0;
-    int mPolarity = 0;  // 0 = not locked
+    psola::GrainAligner mAligner;
 
     double mShift = 0.0;
     double mGain = 1.0;

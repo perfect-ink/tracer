@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "PsolaGrain.hpp"
 #include "StreamingPsola.hpp"
 #include "YinPitchDetector.hpp"
 
@@ -112,7 +113,7 @@ public:
             const double floorPosition = std::floor(position);
             const auto index = (int64_t)floorPosition;
             const auto fraction = (float)(position - floorPosition);
-            return sampleAt(index) + (sampleAt(index + 1) - sampleAt(index)) * fraction;
+            return psola::hermite(sampleAt(index - 1), sampleAt(index), sampleAt(index + 1), sampleAt(index + 2), fraction);
         }
     };
 
@@ -175,7 +176,7 @@ private:
     std::vector<float> mAccumulator;
     bool mStarted = false;
     double mNextMark = 0.0;
-    int mPolarity = 0;
+    psola::GrainAligner mAligner;
     StreamingPsola mStreaming;
     StreamingPsola::Voice mVoice;
     double mFormant = 1.0;

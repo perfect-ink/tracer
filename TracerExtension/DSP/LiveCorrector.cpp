@@ -239,7 +239,7 @@ void LiveCorrector::process(const float* input, float* output, int frameCount, b
     if (!mStarted) {
         std::fill(mAccumulator.begin(), mAccumulator.end(), 0.0f);
         mNextMark = (double)blockStart;
-        mPolarity = 0;
+        mAligner.unlock();
         mFormant = formantRatio();
         mStarted = true;
     }
@@ -265,19 +265,19 @@ void LiveCorrector::process(const float* input, float* output, int frameCount, b
         mFormant += (1.0 - std::exp(-analysisPeriod / (kGlideSeconds * mSampleRate))) * (formantTarget - mFormant);
 
         double synthesisPeriod = analysisPeriod;
-        int64_t center = position;
+        double center = mark;
         if (voiced) {
             synthesisPeriod = std::clamp(analysisPeriod / std::pow(2.0, shift / 12.0),
                                          analysisPeriod * 0.25, analysisPeriod * 4.0);
-            center = psola::findPeak(mHistory, position - half / 2, position + half / 2, mPolarity);
+            center = mAligner.place(mHistory, mark, analysisPeriod);
         } else {
-            mPolarity = 0;
+            mAligner.unlock();
         }
 
         // Overlapping Hann grains sum to analysis/synthesis period, so scale
         // by the inverse to keep the level steady.
         const auto gain = (float)(synthesisPeriod / analysisPeriod);
-        psola::addGrain(mHistory, center, half, mFormant, gain, mAccumulator.data(), position - half - blockStart,
+        psola::addGrain(mHistory, center, half, mFormant, gain, mAccumulator.data(), mark - (double)blockStart,
                         accumulatorSize);
         mNextMark += synthesisPeriod;
     }

@@ -34,7 +34,7 @@
  5. Vibrato and scoops don't make extra notes. A note changes only when the
     pitch, averaged over about one vibrato cycle, stays more than 0.65
     semitones from it for 40 ms. A fragment under 90 ms joins its
-    neighbour. A note's pitch is the median of its middle half, so the
+    neighbour, and so do two pieces less than half a semitone apart. A note's pitch is the median of its middle half, so the
     scoop in and the fall-off don't pull it.
 
  Analysis runs at about 22-24 kHz (the input is low-passed and decimated),
@@ -66,6 +66,7 @@ public:
     static constexpr double kUnvoicedCost = 1.0;
     static constexpr double kOutOfRangeCost = 3.0;
     static constexpr double kRangeMargin = 7.0;   // semitones past the singer's 10th/90th percentile
+    static constexpr double kSameNote = 0.5;      // neighbours closer than this, in semitones, are one note
     static constexpr double kNoisyCrossings = 0.3;  // zero crossings per sample at the analysis rate
 
     /*
@@ -395,6 +396,26 @@ private:
                 merged = true;
                 break;
             }
+        }
+
+        // A long note that drifts, or that a scoop made look lower than it is,
+        // can end up in two pieces at nearly the same pitch: one note.
+        while (parts.size() > 1) {
+            size_t closest = 0;
+            double smallest = kSameNote;
+            for (size_t i = 0; i + 1 < parts.size(); ++i) {
+                const double step = std::fabs(middleMedian(parts[i].first, parts[i].second) -
+                                              middleMedian(parts[i + 1].first, parts[i + 1].second));
+                if (step < smallest) {
+                    smallest = step;
+                    closest = i;
+                }
+            }
+            if (smallest >= kSameNote) {
+                break;
+            }
+            parts[closest].second = parts[closest + 1].second;
+            parts.erase(parts.begin() + (long)closest + 1);
         }
 
         for (auto [from, to] : parts) {

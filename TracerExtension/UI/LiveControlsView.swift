@@ -25,14 +25,7 @@ struct LiveControlsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     KeyScaleControls(parameterTree: parameterTree, editor: editor, showsNotes: false)
-                    Menu("Character") {
-                        ForEach(LiveCharacter.all) { character in
-                            Button(character.name) { apply(character) }
-                                .help(character.summary)
-                        }
-                    }
-                    .fixedSize()
-                    .help("Set Retune Speed, Humanize and Formant to a starting point")
+                    LiveCharacterMenu(retuneSpeed: live.retuneSpeed, humanize: live.humanize, formant: live.formant)
                     ParameterToggle(param: live.lowLatency)
                         .toggleStyle(.voltaSwitch)
                         .help("For singing through on stage: 5 ms behind instead of 32. The first moment of each note comes out as sung")
@@ -56,11 +49,5 @@ struct LiveControlsView: View {
             ParameterKnob(param: live.humanize)
             ParameterKnob(param: live.formant)
         }
-    }
-
-    private func apply(_ character: LiveCharacter) {
-        live.retuneSpeed.value = character.retuneMs
-        live.humanize.value = character.humanize
-        live.formant.value = character.formant
     }
 }

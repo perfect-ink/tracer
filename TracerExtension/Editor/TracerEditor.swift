@@ -27,6 +27,11 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         didSet { needsPublish = true }
     }
     @Published var selection: Set<UUID> = []
+    /// The whole take's correction: what Character and the knobs set with no
+    /// notes selected, and what newly captured notes get.
+    @Published private(set) var takeCorrection = NoteCorrection.asSung {
+        didSet { needsPublish = true }
+    }
     /// The key Live mode's Auto scale has settled on, or nil before it has.
     @Published private(set) var liveAutoKey: (tonic: Int, minor: Bool)?
     /// Earlier note lists to go back to, newest last, and ones undone.
@@ -73,6 +78,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private var savedNotes: [TracedNote] = []
     private var savedRegions: [RecordedRegion] = []
     private var savedDeletedRegions: [RecordedRegion] = []
+    private var savedCorrection = NoteCorrection.asSung
     /// A session the host restored before audio started; see `restore(from:)`.
     private var pendingSession: Data?
 
@@ -204,6 +210,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             if passKeepsNotes, regions.contains(where: { $0.start <= event.time && event.time < $0.end }) { return }
             let note = TracedNote(sourceStart: event.time, sourceEnd: event.time + TracedNote.minimumLength,
                                   center: event.value, velocity: Double(event.velocity) * 127)
+                .corrected(by: takeCorrection)
             openNotes[event.id] = note.id
             segmentNotes.insert(note.id)
             unfiledNotes.insert(note.id)
@@ -359,7 +366,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         guard !missed.isEmpty else { return }
         segmentNotes.formUnion(missed.map(\.id))
         unfiledNotes.formUnion(missed.map(\.id))
-        notes += missed
+        notes += missed.map { $0.corrected(by: takeCorrection) }
     }
 
     /*
@@ -386,24 +393,30 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         // If the whole-take tracer heard nothing the live one did, keep the live notes.
         guard !traced.isEmpty else { return }
         let unedited = Dictionary(uniqueKeysWithValues: liveNotes.map { ($0.id, $0) })
-        let replaced = Set(notes.filter { unedited[$0.id] == $0 && isCurrent(from: $0.sourceStart, to: $0.sourceEnd) }
-            .map(\.id))
-        let staying = notes.filter { !replaced.contains($0.id) }
+        let replaced = Set(notes.filter { note in
+            // Choosing a Character for the whole take isn't an edit to the note.
+            guard let live = unedited[note.id], note == live || note == live.corrected(by: takeCorrection) else { return false }
+            return isCurrent(from: note.sourceStart, to: note.sourceEnd)
+        }.map(\.id))
+        var staying = notes.filter { !replaced.contains($0.id) }
         let taken = RecordedRegion.merged(staying.sungRegions() + deletedRegions)
+        let completed = staying.completeCutOffNotes(from: traced, taken: taken, captured: captured)
+        let nowTaken = RecordedRegion.merged(staying.sungRegions() + deletedRegions)
         let added = traced.compactMap { note in
             isCurrent(from: note.sourceStart, to: note.sourceEnd)
-                ? [TracedNote].newPart(of: note, taken: taken, captured: captured) : nil
-        }
+                ? [TracedNote].newPart(of: note, taken: nowTaken, captured: captured) : nil
+        }.map { $0.corrected(by: takeCorrection) }
         loadCurve(of: take, into: audioUnit) { start, end in
             isCurrent(from: start, to: end) && !taken.contains { $0.start < end && $0.end > start }
         }
         curveCache = [:]
-        guard !added.isEmpty || !replaced.isEmpty else { return }
+        guard !added.isEmpty || !replaced.isEmpty || !completed.isEmpty else { return }
         notes = staying + added
         selection.subtract(replaced)
         unfiledNotes.subtract(replaced)
         removeFromHistory(replaced)
         unfiledNotes.formUnion(added.map(\.id))
+        unfiledNotes.formUnion(completed)
         fileCapturedNotes()
     }
 
@@ -480,6 +493,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         savedNotes = notes
         savedRegions = RecordedRegion.merged(allRegions)
         savedDeletedRegions = deletedRegions
+        savedCorrection = takeCorrection
         saveLock.unlock()
     }
 
@@ -529,6 +543,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         let open = Set(openNotes.values)
         notes = restored.filter { !open.contains($0.id) } + notes.filter { open.contains($0.id) }
         selection = selection.intersection(notes.map(\.id))
+        // Undoing a Character or knob change to the whole take undoes it here too.
+        if let shared = notes.sharedCorrection { takeCorrection = shared }
     }
 
     /*
@@ -570,12 +586,19 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Applies `change` to every selected note.
+    /// Applies `change` to every selected note, or with none selected to the
+    /// whole take, including notes captured later.
     /// `coalescing` names the control, so a continuous turn is one undo step.
-    func updateSelected(coalescing key: String? = nil, _ change: (inout TracedNote) -> Void) {
+    func updateNotes(coalescing key: String? = nil, _ change: (inout TracedNote) -> Void) {
         checkpoint(coalescing: key)
+        let all = selection.isEmpty
+        if all {
+            var standIn = TracedNote(sourceStart: 0, sourceEnd: 1, center: 60).corrected(by: takeCorrection)
+            change(&standIn)
+            takeCorrection = standIn.correction
+        }
         notes = notes.map { note in
-            guard selection.contains(note.id) else { return note }
+            guard all || selection.contains(note.id) else { return note }
             var edited = note
             change(&edited)
             return edited
@@ -743,7 +766,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             noteReplaced(region)
         }
         curveCache = [:]
-        notes += Self.tracedNotes(from: take.events)
+        notes += Self.tracedNotes(from: take.events).map { $0.corrected(by: takeCorrection) }
         selection = []
     }
 
@@ -817,17 +840,10 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         return key < 0 ? nil : (key % 12, key >= 12)
     }
 
-    /// Sets the selected notes (all notes when none are selected) to a character.
-    func apply(_ character: LiveCharacter) {
-        guard !notes.isEmpty else { return }
-        checkpoint()
-        let all = selection.isEmpty
-        notes = notes.map { note in
-            guard all || selection.contains(note.id) else { return note }
-            var changed = note
-            character.apply(to: &changed)
-            return changed
-        }
+    /// Sets a Character's correction on the selected notes, or with none
+    /// selected on the whole take, including notes captured later.
+    func apply(_ correction: NoteCorrection) {
+        updateNotes { $0.correction = correction }
     }
 
     /// Names the key that chosen notes (bit 0 = C) make, such as "C major or
@@ -938,6 +954,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         var takes: [Take]
         /// Where deleted notes were sung; missing from sessions saved before Keep Notes.
         var deletedRegions: [RecordedRegion]?
+        /// Missing from sessions saved before Character was remembered.
+        var takeCorrection: NoteCorrection?
     }
 
     /// The notes, regions and recorded audio as plugin-state data. Safe on any thread.
@@ -947,6 +965,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         let notes = savedNotes
         let regions = savedRegions
         let deleted = savedDeletedRegions
+        let correction = savedCorrection
         let pending = pendingSession
         saveLock.unlock()
         // A session restored before the host started audio hasn't been loaded yet.
@@ -973,7 +992,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         }
 
         let session = Session(sampleRate: sampleRate, notes: notes, regions: regions, takes: takes,
-                              deletedRegions: deleted)
+                              deletedRegions: deleted, takeCorrection: correction)
         return try? PropertyListEncoder().encode(session)
     }
 
@@ -1025,6 +1044,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             self.clearHistory()
             self.forgetCapture()
             self.deletedRegions = session.deletedRegions ?? []
+            self.takeCorrection = session.takeCorrection ?? session.notes.sharedCorrection ?? .asSung
             self.publish()
         }
     }

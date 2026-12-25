@@ -2,8 +2,9 @@ import AudioToolbox
 
 /// Character presets, from a little correction to the hard-tuned robot
 /// sound. In Live mode one sets the Live knobs; in Play it sets the selected
-/// notes' (or all notes') Pitch Center, Drift, Vibrato, Transition and
-/// Formant. Either way the person can carry on from there. Formant is Auto-Tune's throat length in semitones:
+/// notes' (or the whole take's) Pitch Center, Drift, Vibrato, Transition and
+/// Formant. Either way the person can carry on from there, and which one is
+/// in use is read back from those values. Formant is Auto-Tune's throat length in semitones:
 /// negative sounds like a longer throat (bigger, deeper), positive shorter.
 struct LiveCharacter: Identifiable {
     let name: String
@@ -48,12 +49,21 @@ struct LiveCharacter: Identifiable {
                       centerAmount: 1, driftAmount: 0.5, vibratoAmount: 1, transitionSeconds: 0.05),
     ]
 
-    /// Sets a captured note's correction to this character.
-    func apply(to note: inout TracedNote) {
-        note.centerAmount = centerAmount
-        note.driftAmount = driftAmount
-        note.vibratoAmount = vibratoAmount
-        note.transitionSeconds = transitionSeconds
-        note.formantSemitones = Double(formant)
+    /// What it sets on captured notes.
+    var correction: NoteCorrection {
+        NoteCorrection(centerAmount: centerAmount, driftAmount: driftAmount, vibratoAmount: vibratoAmount,
+                       transitionSeconds: transitionSeconds, formantSemitones: Double(formant))
+    }
+
+    /// The preset with exactly these note settings, if there is one.
+    static func named(for correction: NoteCorrection) -> String? {
+        all.first { $0.correction == correction }?.name
+    }
+
+    /// The preset with these Live settings, if there is one.
+    static func named(retuneMs: AUValue, humanize: AUValue, formant: AUValue) -> String? {
+        all.first {
+            abs($0.retuneMs - retuneMs) < 0.05 && abs($0.humanize - humanize) < 0.05 && abs($0.formant - formant) < 0.005
+        }?.name
     }
 }
