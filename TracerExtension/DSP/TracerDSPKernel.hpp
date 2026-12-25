@@ -82,6 +82,20 @@ struct TracerEditorState {
     std::atomic<bool> transportMoving{false};
     std::atomic<bool> droppedAudio{false};
     std::atomic<double> tempo{120.0};
+
+    // What the host told the last render cycle, for the editor's diagnostic
+    // log (com.tracer.Tracer.TracerExtension, category "host").
+    struct HostReport {
+        std::atomic<int32_t> blocks{0};      // bit 0: transport state, bit 1: musical context
+        std::atomic<int32_t> transportFlags{-1}; // -1: no answer
+        std::atomic<double> position{0.0};
+        std::atomic<double> beat{-1.0};      // -1: no answer
+        std::atomic<int32_t> mode{0};
+        std::atomic<bool> bypassed{false};
+        std::atomic<float> inputPeak{0.0f};
+        std::atomic<uint64_t> cycles{0};
+        std::atomic<uint64_t> takeStarts{0};
+    } host;
 };
 
 /*
@@ -295,7 +309,8 @@ public:
 
         AUHostTransportStateFlags flags = 0;
         double position = 0.0, cycleStart = 0.0, cycleEnd = 0.0;
-        if (mTransportStateBlock && mTransportStateBlock(&flags, &position, &cycleStart, &cycleEnd)) {
+        const bool haveTransport = mTransportStateBlock && mTransportStateBlock(&flags, &position, &cycleStart, &cycleEnd);
+        if (haveTransport) {
             const int64_t hostTimeline = (int64_t)std::llround(position);
             mTransportMoving = (flags & AUHostTransportStateMoving) != 0;
             // A host that says it's moving but repeats last cycle's position
@@ -316,6 +331,12 @@ public:
             mFreeRunTimeline += frameCount;
             mTransportMoving = true;
         }
+        auto& host = mEditor->host;
+        host.blocks.store((mTransportStateBlock ? 1 : 0) | (mMusicalContextBlock ? 2 : 0), std::memory_order_relaxed);
+        host.transportFlags.store(haveTransport ? (int32_t)flags : -1, std::memory_order_relaxed);
+        host.position.store(position, std::memory_order_relaxed);
+        host.beat.store(haveBeat ? beat : -1.0, std::memory_order_relaxed);
+        host.cycles.fetch_add(1, std::memory_order_relaxed);
         mHaveLastBeat = haveBeat;
         mLastBeat = beat;
         mLastCycleEnd = mCycleTimeline + (int64_t)frameCount;
@@ -365,6 +386,16 @@ public:
 
     double playheadSeconds() const { return mEditor->playheadSeconds.load(std::memory_order_relaxed); }
     double recordHeadSeconds() const { return mEditor->recordHeadSeconds.load(std::memory_order_relaxed); }
+    // The host report, read by the editor on the main thread for its diagnostic log.
+    float takeInputPeak() const { return mEditor->host.inputPeak.exchange(0.0f, std::memory_order_relaxed); }
+    int32_t hostBlocks() const { return mEditor->host.blocks.load(std::memory_order_relaxed); }
+    int32_t hostTransportFlags() const { return mEditor->host.transportFlags.load(std::memory_order_relaxed); }
+    double hostPosition() const { return mEditor->host.position.load(std::memory_order_relaxed); }
+    double hostBeat() const { return mEditor->host.beat.load(std::memory_order_relaxed); }
+    int32_t hostMode() const { return mEditor->host.mode.load(std::memory_order_relaxed); }
+    bool hostBypassed() const { return mEditor->host.bypassed.load(std::memory_order_relaxed); }
+    uint64_t hostCycles() const { return mEditor->host.cycles.load(std::memory_order_relaxed); }
+    uint64_t hostTakeStarts() const { return mEditor->host.takeStarts.load(std::memory_order_relaxed); }
     bool isRecording() const { return mEditor->recording.load(std::memory_order_relaxed); }
     bool isTransportMoving() const { return mEditor->transportMoving.load(std::memory_order_relaxed); }
     bool takeDroppedAudioFlag() { return mEditor->droppedAudio.exchange(false); }
@@ -421,6 +452,14 @@ public:
         float* output = outputBuffers[0];
         const int64_t timeline = mCycleTimeline + (int64_t)(bufferStartTime - mCycleSampleTime);
         const bool rolling = mTransportMoving && !mBypassed;
+        {
+            auto& host = mEditor->host;
+            float peak = 0.0f;
+            for (AUAudioFrameCount i = 0; i < frameCount; ++i) peak = std::max(peak, std::abs(input[i]));
+            host.inputPeak.store(std::max(peak, host.inputPeak.load(std::memory_order_relaxed)), std::memory_order_relaxed);
+            host.mode.store((int32_t)mMode, std::memory_order_relaxed);
+            host.bypassed.store(mBypassed, std::memory_order_relaxed);
+        }
 
         if (mMode == ModeLive) {
             closeRecording();
@@ -540,6 +579,7 @@ private:
             closeRecording();
             mSegmentOpen = true;
             sendSegmentEvent(TraceEvent::SegmentStart, timeline);
+            mEditor->host.takeStarts.fetch_add(1, std::memory_order_relaxed);
             mEditor->recording.store(true, std::memory_order_relaxed);
         }
         if (!mEditor->audio.write(timeline, input, frameCount)) {

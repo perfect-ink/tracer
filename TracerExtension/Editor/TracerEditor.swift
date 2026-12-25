@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import os
 import QuartzCore
 
 /// Where the host transport is, refreshed many times a second. Kept apart from
@@ -38,6 +39,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
 
     private weak var audioUnit: TracerAudioUnit?
     private var timer: Timer?
+    private var lastHostLog: CFTimeInterval = 0
+    private static let hostLog = Logger(subsystem: "com.tracer.Tracer.TracerExtension", category: "host")
     private var needsPublish = true
     private var openNotes: [UInt32: UUID] = [:]
     private var segmentNotes: Set<UUID> = []
@@ -114,6 +117,29 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         if needsPublish {
             publish()
         }
+        logHost()
+    }
+
+    /// Once a second, logs what the host told the render thread, so a host
+    /// where Capture misses notes can be diagnosed with
+    /// `log stream --level debug --predicate 'subsystem == "com.tracer.Tracer.TracerExtension"'`.
+    private func logHost() {
+        guard let kernel = audioUnit?.kernel else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastHostLog >= 1 else { return }
+        lastHostLog = now
+        let blocks = kernel.hostBlocks()
+        let flags = kernel.hostTransportFlags()
+        let position = kernel.hostPosition()
+        let beat = kernel.hostBeat()
+        let mode = kernel.hostMode()
+        let bypassed = kernel.hostBypassed()
+        let cycles = kernel.hostCycles()
+        let takes = kernel.hostTakeStarts()
+        let peak = kernel.takeInputPeak()
+        let moving = kernel.isTransportMoving()
+        let recording = kernel.isRecording()
+        Self.hostLog.debug("blocks=\(blocks) flags=\(flags) position=\(position) beat=\(beat) moving=\(moving) mode=\(mode) bypassed=\(bypassed) recording=\(recording) takes=\(takes) cycles=\(cycles) peak=\(peak) notes=\(self.notes.count)")
     }
 
     /// Mirrors TraceEvent::Kind in EditModel.hpp.
