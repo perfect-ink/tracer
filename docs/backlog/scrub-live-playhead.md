@@ -1,6 +1,7 @@
 ---
 priority: p1
 components: [TracerExtension/UI, Ableton Live script]
+status: incomplete
 ---
 
 # Move Live's playhead from Tracer
@@ -20,11 +21,18 @@ Dragging along Tracer's bar ruler moves Ableton Live's playhead, and clicking th
 ## Findings (2026-12-25, on a Mac, not yet inside Live)
 
 - A virtual CoreMIDI source works from the extension's sandbox with no new entitlement: all 200 test messages arrived, typically in 0.07 ms, 1.1 ms at worst. Local UDP and TCP need `com.apple.security.network.client`.
-- Plan: Tracer sends the target beat as a short SysEx message, about 30 a second while dragging and always the final position; the script's `receive_midi` sets `song.current_song_time` (in beats). Each open Tracer needs its own ID.
-- Live 11.3 uses Python 3.7. The script goes in the User Library, `Remote Scripts/Tracer/__init__.py`; the person then restarts Live and chooses Tracer as a Control Surface with "Tracer" as its input.
-- Check the space bar in Live before adding it to the script. If Live already handles the key, sending it too would start and stop at once.
+- The space bar already reaches Live from Tracer's window, so the script doesn't handle it.
 
 ## Acceptance criteria
 
 - Dragging along the ruler moves Live's playhead to the same bar and beat, and letting go leaves it there.
 - With the script missing or off, Tracer works as before.
+
+## Unverified
+
+The code is written (`LiveLink.swift`, `LiveScript/Tracer/__init__.py`). Still to check:
+
+- It builds on a Mac, and the virtual MIDI input that hears the script's answer works from the extension's sandbox. Only the output has been tried.
+- In Live, after `make live-script` and turning the script on (ask first): the ruler reacts, the playhead lands on the right beat while stopped and playing, the space bar then starts from there, and dragging is smooth.
+- Live finds the port again when Tracer loads after Live has started, and when the set is reopened.
+- With two Tracers in a set, both rulers work. If Live runs each in its own process, there are two ports with one name and only one is connected.

@@ -30,6 +30,9 @@ struct HostMeter: Equatable {
 
     func barStartSeconds(_ bar: Int) -> Double { phaseSeconds + Double(bar - 1) * barSeconds }
 
+    /// Quarter notes from the timeline's zero, which is how a host counts.
+    func beats(atSeconds seconds: Double) -> Double { seconds * safeTempo / 60.0 }
+
     /// The first beat at or after zero; grid beats count from here.
     var firstBeatSeconds: Double {
         phaseSeconds - (phaseSeconds / beatSeconds).rounded(.down) * beatSeconds

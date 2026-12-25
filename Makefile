@@ -10,7 +10,7 @@ PLUGIN_DIRS := /Library/Audio/Plug-Ins $(HOME)/Library/Audio/Plug-Ins
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 .DEFAULT_GOAL := all
-.PHONY: all setup generate dev build test clean open close install uninstall reinstall install-open help
+.PHONY: all setup generate dev build test clean open close install uninstall reinstall install-open live-script help
 
 ##@ Help
 
@@ -38,10 +38,11 @@ build: generate ## Release build
 
 DSP_TESTS := $(BUILD_DIR)/tests/TracerDSPTests
 
-test: ## Build and run the DSP unit tests (plain C++, no Xcode needed)
+test: ## Run the DSP and Live script tests (no Xcode needed)
 	@mkdir -p $(BUILD_DIR)/tests
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -ITracerExtension/DSP Tests/TracerDSPTests.cpp TracerExtension/DSP/PsolaRenderer.cpp TracerExtension/DSP/LiveCorrector.cpp TracerExtension/DSP/YinPitchDetector.cpp -o $(DSP_TESTS)
 	./$(DSP_TESTS)
+	python3 Tests/test_live_script.py
 
 clean: ## Remove build/
 	rm -rf $(BUILD_DIR)
@@ -89,6 +90,15 @@ reinstall: uninstall install ## Uninstall, then install
 
 install-open: close install ## Install, then open the installed app
 	open $(INSTALL_APP)
+
+# Live's User Library, which can be moved in Live's settings (Library).
+LIVE_LIBRARY ?= $(HOME)/Music/Ableton/User Library
+
+live-script: ## Install the script that lets Tracer move Live's playhead (LIVE_LIBRARY=path)
+	@test -d "$(LIVE_LIBRARY)" || { echo "No Live User Library at $(LIVE_LIBRARY). Pass LIVE_LIBRARY=path."; exit 1; }
+	mkdir -p "$(LIVE_LIBRARY)/Remote Scripts/Tracer"
+	cp LiveScript/Tracer/__init__.py "$(LIVE_LIBRARY)/Remote Scripts/Tracer/"
+	@echo "Restart Live, then choose Tracer as a Control Surface with Tracer Playhead as its Input and Output."
 
 ##@ Agent rules
 

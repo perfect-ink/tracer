@@ -32,6 +32,8 @@ struct PianoRollView: View {
     /// The last point of a pencil stroke, in seconds and pitch.
     @State private var stroke: (time: Double, pitch: Double)?
     @State private var hoverHandle: PianoRollLayout.Handle?
+    /// The playhead is being dragged along the bar ruler.
+    @State private var isScrubbing = false
     /// Where the roll last scrolled itself to, so it can follow the playhead
     /// and show notes as they arrive.
     @State private var followPoint: CGPoint?
@@ -84,7 +86,8 @@ struct PianoRollView: View {
                     PlayheadFollower(transport: editor.transport, layout: layout,
                                      viewportWidth: viewport.size.width) { seconds in
                         // While capturing, the fit below takes over once a note arrives.
-                        if capturedSpan == nil { follow(seconds: seconds) }
+                        // Nor does the view move under a drag on the ruler.
+                        if capturedSpan == nil, !isScrubbing { follow(seconds: seconds) }
                     }
                 }
                 .onChange(of: editor.liveRegion?.end) { _, _ in
@@ -199,7 +202,7 @@ struct PianoRollView: View {
                 }
             }
            } header: {
-            BarRuler(meter: editor.hostMeter, layout: layout)
+            BarRuler(meter: editor.hostMeter, layout: layout, isScrubbing: $isScrubbing)
                 .frame(width: contentSize.width, height: BarRuler.height)
            }
           }
@@ -678,17 +681,32 @@ private struct PlayheadFollower: View {
 
 /*
  Bar numbers along the top of the roll, matching the host's: bar 1 starts
- where the host's bar 1 does, at its tempo and time signature.
+ where the host's bar 1 does, at its tempo and time signature. With Tracer's
+ script in Ableton Live, clicking or dragging along it moves Live's playhead.
  */
 private struct BarRuler: View {
     static let height: CGFloat = 16
     let meter: HostMeter
     let layout: PianoRollLayout
+    @Binding var isScrubbing: Bool
+    @ObservedObject private var live = LiveLink.shared
+    @GestureState private var isPressed = false
+    @State private var isHovering = false
     @Environment(\.voltaPalette) private var palette
+
+    private var scrub: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .updating($isPressed) { _, pressed, _ in pressed = true }
+            .onChanged { live.movePlayhead(toBeat: meter.beats(atSeconds: layout.seconds(atX: $0.location.x))) }
+            .onEnded { live.movePlayhead(toBeat: meter.beats(atSeconds: layout.seconds(atX: $0.location.x))) }
+    }
 
     var body: some View {
         Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(palette.canvas))
+            if live.isConnected, isHovering || isPressed {
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(palette.text.opacity(0.08)))
+            }
             let barWidth = CGFloat(meter.barSeconds) * layout.pointsPerSecond
             var every = 1
             while barWidth * CGFloat(every) < 28 { every *= 2 }
@@ -707,6 +725,25 @@ private struct BarRuler: View {
             }
             context.fill(Path(CGRect(x: 0, y: size.height - 0.5, width: size.width, height: 0.5)),
                          with: .color(palette.text.opacity(0.12)))
+        }
+        .contentShape(Rectangle())
+        .gesture(scrub, including: live.isConnected ? .all : .none)
+        .onChange(of: isPressed) { _, pressed in isScrubbing = pressed }
+        .onContinuousHover { phase in
+            switch phase {
+            case .active:
+                isHovering = true
+                if live.isConnected { NSCursor.pointingHand.set() }
+            case .ended:
+                isHovering = false
+                if live.isConnected { NSCursor.arrow.set() }
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                live.check()
+                try? await Task.sleep(for: .seconds(1))
+            }
         }
         .accessibilityHidden(true)
     }

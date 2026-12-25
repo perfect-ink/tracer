@@ -13,7 +13,8 @@ Tracer is a macOS Audio Unit (AUv3) vocal pitch editor: it detects pitch and tur
 - `make help`: list every target.
 - `make clean`: remove `build/`.
 - `make rules` / `make rules-check`: sync or check the shared rules in `docs/rules/`.
-- `make test`: build and run the DSP unit tests in `Tests/` with the system C++ compiler (no Xcode needed).
+- `make test`: build and run the DSP unit tests in `Tests/` with the system C++ compiler, then the Live script's tests with `python3` (no Xcode needed).
+- `make live-script`: copy the script that lets Tracer move Live's playhead into Live's User Library (`LIVE_LIBRARY=path` if it isn't in `~/Music/Ableton`).
 
 The Swift code has no tests yet. Check those changes with `make dev` by loading the AU in the host app (or a DAW).
 
@@ -25,5 +26,6 @@ The Swift code has no tests yet. Check those changes with `make dev` by loading 
 - `TracerExtension/UI/`: the plugin's SwiftUI views.
 - `TracerExtension/Common/`: AU plumbing (audio unit, buffered bus, view controller, parameter UI helpers).
 - `TracerApp/`: the standalone host, with an audio engine harness, a small record/play transport, the plugin's view and a virtual MIDI output.
-- `Tests/`: plain C++ unit tests for the DSP.
+- `LiveScript/`: the Ableton Live control surface script (Python 3.7) that moves Live's playhead for Tracer.
+- `Tests/`: plain C++ unit tests for the DSP, and Python ones for the Live script.
 - `project.yml`: source of truth for targets and build settings. The `.xcodeproj` is generated from it.

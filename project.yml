@@ -51,6 +51,7 @@ targets:
       - path: TracerExtension
         excludes:
           - Info.plist
+      - path: TracerApp/VirtualMIDIOutput.swift
     settings:
       base:
         INFOPLIST_FILE: TracerExtension/Info.plist
