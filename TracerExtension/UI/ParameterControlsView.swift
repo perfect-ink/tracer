@@ -71,6 +71,10 @@ struct NoteDetectionView: View {
                 }
             }
         }
+        // The shared panel (faint fill and hairline border) sets it apart from
+        // the controls that change the sound, open or collapsed.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .voltaPanel()
     }
 }
 

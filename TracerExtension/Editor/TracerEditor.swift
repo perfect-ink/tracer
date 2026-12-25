@@ -40,6 +40,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private weak var audioUnit: TracerAudioUnit?
     private var timer: Timer?
     private var lastHostLog: CFTimeInterval = 0
+    private var lastGapFill: CFTimeInterval = 0
+    private var gapFillRunning = false
     private static let hostLog = Logger(subsystem: "com.tracer.Tracer.TracerExtension", category: "host")
     private var needsPublish = true
     private var openNotes: [UInt32: UUID] = [:]
@@ -113,6 +115,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
                 }
             }
         }
+        fillGaps()
 
         if needsPublish {
             publish()
@@ -139,7 +142,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         let peak = kernel.takeInputPeak()
         let moving = kernel.isTransportMoving()
         let recording = kernel.isRecording()
-        Self.hostLog.debug("blocks=\(blocks) flags=\(flags) position=\(position) beat=\(beat) moving=\(moving) mode=\(mode) bypassed=\(bypassed) recording=\(recording) takes=\(takes) cycles=\(cycles) peak=\(peak) notes=\(self.notes.count)")
+        let meter = hostMeter
+        Self.hostLog.debug("blocks=\(blocks) flags=\(flags) position=\(position) beat=\(beat) tempo=\(meter.tempo) meter=\(meter.top)/\(meter.bottom) barPhase=\(meter.phaseBeats) moving=\(moving) mode=\(mode) bypassed=\(bypassed) recording=\(recording) takes=\(takes) cycles=\(cycles) peak=\(peak) notes=\(self.notes.count)")
     }
 
     /// Mirrors TraceEvent::Kind in EditModel.hpp.
@@ -202,7 +206,19 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         audioUnit.kernel.copyAudio(first, &samples, count)
         let liveNotes = notes.filter { ids.contains($0.id) }
 
+        let options = traceOptions()
+        Task { @MainActor [weak self] in
+            let take = await Task.detached(priority: .userInitiated) { [options] in
+                AudioImport.trace(samples, sampleRate: sampleRate, startSample: first, options: options)
+            }.value
+            self?.apply(take, replacing: liveNotes)
+        }
+    }
+
+    /// The live tracer's settings, for tracing captured audio again.
+    private func traceOptions() -> TraceOptions {
         var options = TraceOptions()
+        guard let audioUnit else { return options }
         options.gateThresholdDb = audioUnit.kernel.getParameter(TracerParameterAddress.gateThreshold.rawValue)
         options.sensitivity = audioUnit.kernel.getParameter(TracerParameterAddress.sensitivity.rawValue)
         // The same Note Detection settings the live tracer used.
@@ -212,12 +228,68 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         options.highCutHz = highCut < 15999 ? highCut : 0
         options.lowestNote = Int32(audioUnit.kernel.getParameter(TracerParameterAddress.lowestNote.rawValue).rounded())
         options.highestNote = Int32(audioUnit.kernel.getParameter(TracerParameterAddress.highestNote.rawValue).rounded())
+        return options
+    }
+
+    /*
+     The live tracer decides hop by hop and can miss a note that the
+     whole-take tracer would find, which then only appeared when the take
+     ended. While capturing, the last few seconds are traced again every
+     second and a half, off the main thread, and any complete note found
+     where the live tracer has nothing is added. The end-of-take re-trace
+     still replaces them all.
+     */
+    private func fillGaps() {
+        guard let audioUnit, let live = liveRegion, !gapFillRunning else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastGapFill >= 1.5 else { return }
+        lastGapFill = now
+        let sampleRate = audioUnit.kernel.sampleRate()
+        let hop = Int64(audioUnit.kernel.hopSize())
+        let windowEnd = live.end - 0.25
+        let windowStart = max(live.start, windowEnd - 8)
+        guard windowEnd - windowStart > 0.5 else { return }
+        let first = Int64((windowStart * sampleRate).rounded(.down)) / hop * hop
+        let count = Int64((windowEnd * sampleRate).rounded(.down)) - first
+        guard count > hop else { return }
+        var samples = [Float](repeating: 0, count: Int(count))
+        audioUnit.kernel.copyAudio(first, &samples, count)
+        let options = traceOptions()
+        gapFillRunning = true
         Task { @MainActor [weak self] in
-            let take = await Task.detached(priority: .userInitiated) { [options] in
+            let take = await Task.detached(priority: .utility) { [options] in
                 AudioImport.trace(samples, sampleRate: sampleRate, startSample: first, options: options)
             }.value
-            self?.apply(take, replacing: liveNotes)
+            guard let self else { return }
+            self.gapFillRunning = false
+            self.addMissedNotes(from: take, takeStart: live.start, before: windowEnd)
         }
+    }
+
+    private func addMissedNotes(from take: AudioImport.Take, takeStart: Double, before end: Double) {
+        guard let live = liveRegion, live.start == takeStart else { return }  // that take has ended
+        var started: [UInt32: TraceEvent] = [:]
+        var added = false
+        for event in take.events {
+            switch EventKind(rawValue: event.kind) {
+            case .noteStart:
+                started[event.id] = event
+            case .noteEnd:
+                guard let start = started.removeValue(forKey: event.id), event.time < end,
+                      event.time - start.time >= TracedNote.minimumLength * 2 else { continue }
+                // Skip it if any note already covers part of it.
+                if notes.contains(where: { $0.start < event.time && $0.end > start.time }) { continue }
+                var note = TracedNote(sourceStart: start.time, sourceEnd: event.time,
+                                      center: event.value, velocity: Double(start.velocity) * 127)
+                note.pitch = event.value.rounded()
+                segmentNotes.insert(note.id)
+                notes.append(note)
+                added = true
+            default:
+                break
+            }
+        }
+        if added { needsPublish = true }
     }
 
     @MainActor
@@ -634,6 +706,11 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     }
 
     var hostTempo: Double { audioUnit?.kernel.hostTempo() ?? 120 }
+    var hostMeter: HostMeter {
+        guard let kernel = audioUnit?.kernel else { return HostMeter() }
+        return HostMeter(tempo: kernel.hostTempo(), top: kernel.hostTimeSignatureTop(),
+                         bottom: Int(kernel.hostTimeSignatureBottom()), phaseBeats: kernel.hostBarPhaseBeats())
+    }
 
     func midiFileData() -> Data {
         MIDIFileWriter.data(for: notes.sorted { $0.start < $1.start }, tempo: hostTempo)

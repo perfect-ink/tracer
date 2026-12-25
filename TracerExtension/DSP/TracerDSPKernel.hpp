@@ -84,6 +84,11 @@ struct TracerEditorState {
     std::atomic<bool> transportMoving{false};
     std::atomic<bool> droppedAudio{false};
     std::atomic<double> tempo{120.0};
+    // The host's time signature, and where its bars start, in quarter-note
+    // beats from the timeline's zero (0 when bar 1 starts there).
+    std::atomic<double> timeSignatureTop{4.0};
+    std::atomic<int> timeSignatureBottom{4};
+    std::atomic<double> barPhaseBeats{0.0};
 
     // What the host told the last render cycle, for the editor's diagnostic
     // log (com.tracer.Tracer.TracerExtension, category "host").
@@ -341,11 +346,21 @@ public:
      */
     void beginRenderCycle(AUEventSampleTime sampleTime, AUAudioFrameCount frameCount) {
         mCycleSampleTime = sampleTime;
-        double tempo = 0.0, beat = 0.0;
+        double tempo = 0.0, beat = 0.0, top = 0.0, downbeat = 0.0;
+        NSInteger bottom = 0;
         const bool haveBeat = mMusicalContextBlock &&
-                              mMusicalContextBlock(&tempo, nullptr, nullptr, &beat, nullptr, nullptr) && tempo > 0.0;
+                              mMusicalContextBlock(&tempo, &top, &bottom, &beat, nullptr, &downbeat) && tempo > 0.0;
         if (haveBeat) {
             mEditor->tempo.store(tempo, std::memory_order_relaxed);
+            if (top > 0.0 && bottom > 0) {
+                mEditor->timeSignatureTop.store(top, std::memory_order_relaxed);
+                mEditor->timeSignatureBottom.store((int)bottom, std::memory_order_relaxed);
+                const double barBeats = top * 4.0 / (double)bottom;
+                double phase = std::fmod(downbeat, barBeats);
+                if (phase < 0.0) phase += barBeats;
+                if (phase > barBeats - 1.0e-6) phase = 0.0;
+                mEditor->barPhaseBeats.store(phase, std::memory_order_relaxed);
+            }
         }
 
         AUHostTransportStateFlags flags = 0;
@@ -444,6 +459,11 @@ public:
     int32_t hopSize() const { return kHopSize; }
     // The host's tempo in BPM (120 when the host doesn't say).
     double hostTempo() const { return mEditor->tempo.load(std::memory_order_relaxed); }
+    // The host's time signature (4/4 when the host doesn't say), and where its
+    // bars start: see TracerEditorState::barPhaseBeats.
+    double hostTimeSignatureTop() const { return mEditor->timeSignatureTop.load(std::memory_order_relaxed); }
+    int32_t hostTimeSignatureBottom() const { return mEditor->timeSignatureBottom.load(std::memory_order_relaxed); }
+    double hostBarPhaseBeats() const { return mEditor->barPhaseBeats.load(std::memory_order_relaxed); }
     void setNextNoteId(uint32_t id) { mNoteTracer.setNextId(id); }
 
     // Call on a main-thread timer: allocates recording space ahead of the

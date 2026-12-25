@@ -64,7 +64,7 @@ struct PianoRollView: View {
                     }
                 }
                 .onChange(of: editor.liveRegion?.end) { _, _ in
-                    fitCapture(viewportWidth: viewport.size.width)
+                    fitCapture(viewport: viewport.size)
                 }
         }
         .onChange(of: editor.notes.isEmpty) { _, isEmpty in
@@ -77,7 +77,7 @@ struct PianoRollView: View {
 
     /// The notes of the take being captured, from the first note's start to
     /// the later of the last note's end and the capture head.
-    private var capturedSpan: (start: Double, end: Double, pitch: Double)? {
+    private var capturedSpan: (start: Double, end: Double, pitch: Double, low: Double, high: Double)? {
         guard let live = editor.liveRegion else { return nil }
         // A loop captures the same stretch again: fit the whole pass from the
         // start, so the zoom doesn't restart each time round. Notes captured
@@ -87,8 +87,8 @@ struct PianoRollView: View {
         guard let start = taken.map(\.start).min() else { return nil }
         let end = max(live.end, taken.map(\.end).max() ?? live.end)
         let pitches = taken.map(\.pitch)
-        let middle = ((pitches.min() ?? 60) + (pitches.max() ?? 60)) / 2
-        return (start, end, middle)
+        let low = pitches.min() ?? 60, high = pitches.max() ?? 60
+        return (start, end, (low + high) / 2, low, high)
     }
 
     /// While capturing, keeps everything from the first captured note to the
@@ -97,7 +97,8 @@ struct PianoRollView: View {
     /// view changes rarely instead of creeping every frame. Past the zoom
     /// limit it turns a page when the head nears the right edge, and it only
     /// scrolls up or down when the notes leave the view.
-    private func fitCapture(viewportWidth: CGFloat) {
+    private func fitCapture(viewport: CGSize) {
+        let viewportWidth = viewport.width
         guard let span = capturedSpan, let head = editor.liveRegion?.end, viewportWidth > 0 else { return }
         let margin = 0.25
         let usable = viewportWidth - 24
@@ -117,8 +118,10 @@ struct PianoRollView: View {
         }
         let x = max(0.5, CGFloat(left) * scale)
         var y = followPoint?.y ?? layout.y(span.pitch) + PianoRollLayout.rowHeight / 2
-        let halfRows = 8 * PianoRollLayout.rowHeight
-        if abs(layout.y(span.pitch) - y) > halfRows {
+        // The view shows `y` ± half its height (less the bar ruler); recentre
+        // only when a captured note falls outside that.
+        let half = max(PianoRollLayout.rowHeight, (viewport.height - BarRuler.height) / 2 - PianoRollLayout.rowHeight)
+        if layout.y(span.high) < y - half || layout.y(span.low) + PianoRollLayout.rowHeight > y + half {
             y = layout.y(span.pitch) + PianoRollLayout.rowHeight / 2
         }
         let point = CGPoint(x: x, y: y)
@@ -135,6 +138,10 @@ struct PianoRollView: View {
 
     private var scrollView: some View {
         ScrollView([.horizontal, .vertical]) {
+          // The bar ruler is a pinned header: it scrolls sideways with the
+          // notes but stays at the top when they scroll up or down.
+          LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+           Section {
             ZStack(alignment: .topLeading) {
                 Canvas { context, size in
                     drawGrid(in: &context, size: size)
@@ -148,7 +155,7 @@ struct PianoRollView: View {
                 PlayheadView(transport: editor.transport, layout: layout)
             }
             .frame(width: contentSize.width, height: contentSize.height)
-            .background { RollScroller(point: followPoint) }
+            .background { RollScroller(point: followPoint.map { CGPoint(x: $0.x, y: $0.y + BarRuler.height) }) }
             .contentShape(Rectangle())
             .gesture(dragGesture)
             .onTapGesture(count: 2, coordinateSpace: .local) { location in
@@ -173,6 +180,11 @@ struct PianoRollView: View {
                     updateCursor(nil)
                 }
             }
+           } header: {
+            BarRuler(meter: editor.hostMeter, layout: layout)
+                .frame(width: contentSize.width, height: BarRuler.height)
+           }
+          }
         }
         .defaultScrollAnchor(initialAnchor)
         .background(palette.canvas)
@@ -334,17 +346,20 @@ struct PianoRollView: View {
             }
         }
 
-        // Columns: beats from the host tempo, stronger every bar of four.
-        let beat = 60.0 / max(20, editor.hostTempo)
+        // Columns: the host's beats, stronger on each bar.
+        let meter = editor.hostMeter
         var stride = 1
-        while CGFloat(beat * Double(stride)) * pointsPerSecond < 12 { stride *= 2 }
+        while CGFloat(meter.beatSeconds * Double(stride)) * pointsPerSecond < 12 { stride *= 2 }
+        let first = meter.firstBeatSeconds
         var index = 0
-        while CGFloat(Double(index) * beat) * pointsPerSecond <= size.width {
-            let x = layout.x(Double(index) * beat)
-            let isBar = index % 4 == 0
-            context.fill(Path(CGRect(x: x, y: 0, width: 0.5, height: size.height)),
-                         with: .color(palette.text.opacity(isBar ? 0.12 : 0.05)))
-            index += stride
+        while CGFloat(first + Double(index) * meter.beatSeconds) * pointsPerSecond <= size.width {
+            let x = layout.x(first + Double(index) * meter.beatSeconds)
+            let isBar = meter.isBarStart(beatIndex: index)
+            if isBar || index % stride == 0 {
+                context.fill(Path(CGRect(x: x, y: 0, width: 0.5, height: size.height)),
+                             with: .color(palette.text.opacity(isBar ? 0.12 : 0.05)))
+            }
+            index += 1
         }
     }
 
@@ -468,6 +483,42 @@ private struct PlayheadFollower: View {
             .onChange(of: transport.isMoving) { _, moving in
                 if !moving { page = -1 }
             }
+    }
+}
+
+/*
+ Bar numbers along the top of the roll, matching the host's: bar 1 starts
+ where the host's bar 1 does, at its tempo and time signature.
+ */
+private struct BarRuler: View {
+    static let height: CGFloat = 16
+    let meter: HostMeter
+    let layout: PianoRollLayout
+    @Environment(\.voltaPalette) private var palette
+
+    var body: some View {
+        Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(palette.canvas))
+            let barWidth = CGFloat(meter.barSeconds) * layout.pointsPerSecond
+            var every = 1
+            while barWidth * CGFloat(every) < 28 { every *= 2 }
+            var bar = meter.barNumber(atSeconds: 0)
+            var start = meter.barStartSeconds(bar)
+            while layout.x(start) <= size.width {
+                if start >= 0, (bar - 1) % every == 0 {
+                    let x = layout.x(start)
+                    context.fill(Path(CGRect(x: x, y: size.height - 5, width: 0.5, height: 5)),
+                                 with: .color(palette.text.opacity(0.3)))
+                    context.draw(Text("\(bar)").font(.system(size: 9).monospacedDigit()).foregroundStyle(palette.secondary),
+                                 at: CGPoint(x: x + 3, y: size.height / 2 - 1), anchor: .leading)
+                }
+                bar += 1
+                start = meter.barStartSeconds(bar)
+            }
+            context.fill(Path(CGRect(x: 0, y: size.height - 0.5, width: size.width, height: 0.5)),
+                         with: .color(palette.text.opacity(0.12)))
+        }
+        .accessibilityHidden(true)
     }
 }
 
