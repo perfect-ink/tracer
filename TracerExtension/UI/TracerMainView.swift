@@ -13,8 +13,8 @@ struct TracerMainView: View {
     @State private var pointsPerSecond: CGFloat = 120
     @State private var exportingMIDI = false
     @State private var confirmingClear = false
-    @State private var quantizing = false
-    @State private var snappingToKey = false
+    /// The tool whose bar is in the bottom bar's place, if any.
+    @State private var openBar: EditBar?
     @State private var tool: PianoRollTool = .pointer
     @State private var toolbarIsWide = false
     @State private var choosingAudio = false
@@ -116,16 +116,8 @@ struct TracerMainView: View {
                 .disabled(!editor.canMerge)
             iconButton("trash", help: "Delete the selected notes") { editor.deleteSelected() }
                 .disabled(editor.selection.isEmpty)
-            iconButton("metronome", help: "Quantize note timing to the beat grid") { quantizing = true }
-                .disabled(editor.notes.isEmpty)
-                .popover(isPresented: $quantizing, arrowEdge: .bottom) {
-                    QuantizeView(editor: editor) { quantizing = false }
-                }
-            iconButton("pianokeys", help: "Snap to Key: move notes to a key, or to notes you choose") { snappingToKey = true }
-                .disabled(editor.notes.isEmpty)
-                .popover(isPresented: $snappingToKey, arrowEdge: .bottom) {
-                    SnapToKeyView(parameterTree: parameterTree, editor: editor) { snappingToKey = false }
-                }
+            barButton(.quantize, symbol: "metronome", help: "Quantize note timing to the beat grid")
+            barButton(.snapToKey, symbol: "pianokeys", help: "Snap to Key: move notes to a key, or to notes you choose")
             toolbarDivider
             iconButton("minus.magnifyingglass", help: "Zoom out (-)") {
                 pointsPerSecond = PianoRollLayout.zoomedOut(pointsPerSecond)
@@ -159,6 +151,29 @@ struct TracerMainView: View {
                          rawParameterTree: rawParameterTree, editor: editor)
             Spacer(minLength: 0)
         }
+        // Hidden rather than removed under a tool's bar, so the roll keeps its size.
+        .opacity(openBar == nil ? 1 : 0)
+        .disabled(openBar != nil)
+        .accessibilityHidden(openBar != nil)
+        .overlay {
+            switch openBar {
+            case .quantize:
+                QuantizeView(editor: editor, close: closeBar)
+            case .snapToKey:
+                SnapToKeyView(parameterTree: parameterTree, editor: editor, close: closeBar)
+            case nil:
+                EmptyView()
+            }
+        }
+        .animation(VoltaDesign.animation, value: openBar)
+    }
+
+    private func closeBar() { openBar = nil }
+
+    /// Opens a tool's bar, or closes it when it's open.
+    private func barButton(_ bar: EditBar, symbol: String, help: String) -> some View {
+        ToolbarButton(symbol: symbol, help: help, isOn: openBar == bar) { openBar = openBar == bar ? nil : bar }
+            .disabled(editor.notes.isEmpty && openBar != bar)
     }
 
     private func runImport(_ url: URL, settings: ImportSettings) {
@@ -174,12 +189,28 @@ struct TracerMainView: View {
     }
 
     private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        ToolbarButton(symbol: symbol, help: help, action: action)
+    }
+}
+
+/// A borderless icon button, filled while what it opens is open.
+struct ToolbarButton: View {
+    let symbol: String
+    let help: String
+    var isOn = false
+    let action: () -> Void
+    @Environment(\.voltaPalette) private var palette
+
+    var body: some View {
         Button(action: action) {
             ToolbarIcon(symbol: symbol)
+                .background(RoundedRectangle(cornerRadius: VoltaDesign.cornerRadius)
+                    .fill(palette.text.opacity(isOn ? VoltaTokens.opacityControlFillHover : 0)))
         }
         .buttonStyle(.voltaHover)
         .help(help)
         .accessibilityLabel(help)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 

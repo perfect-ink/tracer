@@ -14,35 +14,18 @@ struct KeyScaleControls: View {
     @ObservedObject var scale: ObservableAUParameter
     var scaleNotes: ObservableAUParameterGroup
     @ObservedObject var editor: TracerEditor
-    /// Shows the note row on its own line under the selects.
-    let showsNotes: Bool
-    @Environment(\.voltaPalette) private var palette
 
     @MainActor
-    init(parameterTree: ObservableAUParameterGroup, editor: TracerEditor, showsNotes: Bool) {
+    init(parameterTree: ObservableAUParameterGroup, editor: TracerEditor) {
         key = parameterTree.live.key
         scale = parameterTree.live.scale
         scaleNotes = parameterTree.live.scaleNotes
         self.editor = editor
-        self.showsNotes = showsNotes
-        self.parameterTree = parameterTree
     }
 
-    private let parameterTree: ObservableAUParameterGroup
     private var isAuto: Bool { Int(scale.value.rounded()) == LiveScaleNames.autoIndex }
 
     var body: some View {
-        if showsNotes {
-            VStack(alignment: .leading, spacing: 8) {
-                selects
-                ScaleNoteRow(parameterTree: parameterTree, editor: editor)
-            }
-        } else {
-            selects
-        }
-    }
-
-    private var selects: some View {
         HStack(spacing: 8) {
             VoltaSelect("Key", options: LiveScaleNames.notes.enumerated().map { VoltaOption($1, value: $0) },
                         selection: indexBinding(key))

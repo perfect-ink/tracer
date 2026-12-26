@@ -24,7 +24,7 @@ struct LiveControlsView: View {
         HStack(alignment: .center, spacing: 20) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    KeyScaleControls(parameterTree: parameterTree, editor: editor, showsNotes: false)
+                    KeyScaleControls(parameterTree: parameterTree, editor: editor)
                     LiveCharacterMenu(retuneSpeed: live.retuneSpeed, humanize: live.humanize, formant: live.formant)
                 }
                 HStack(spacing: 12) {
