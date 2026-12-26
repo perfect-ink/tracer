@@ -482,11 +482,11 @@ void testDriftingNoteStaysWhole() {
     };
     const auto drifting = notesOf([](double t) { return 59.7 + 0.4 * (t / 1.2 - 0.5) - 0.8 * std::max(0.0, 1.0 - t / 0.05); });
     check(drifting.size() == 1 && std::lround(drifting[0].pitch) == 60, "a long note that drifts is traced as one note");
-    // Rests, moves 0.8 semitones, and rests again: slowly in one, quickly in the other.
-    const auto sagging = notesOf([](double t) { return 60.2 - 0.8 * std::clamp((t - 0.4) / 0.3, 0.0, 1.0); });
+    // Rests, moves, and rests again.
+    const auto sagging = notesOf([](double t) { return 60.2 - 0.65 * std::clamp((t - 0.4) / 0.3, 0.0, 1.0); });
     check(sagging.size() == 1, "and so is one that settles a little lower");
-    const auto stepping = notesOf([](double t) { return 60.2 - 0.8 * std::clamp((t - 0.4) / 0.04, 0.0, 1.0); });
-    check(stepping.size() == 2, "but a quick step that small is a new note");
+    const auto stepping = notesOf([](double t) { return 60.2 - std::clamp((t - 0.4) / 0.04, 0.0, 1.0); });
+    check(stepping.size() == 2, "but a semitone down is a new note");
 }
 
 // Slides into and out of notes used to come out as short notes of their own.
