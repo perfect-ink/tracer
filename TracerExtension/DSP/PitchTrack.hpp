@@ -102,6 +102,9 @@ public:
     static constexpr double kMostDoubt = 2.5;
     static constexpr double kEvenDip = 0.005;       // dips under this are as good as each other
     static constexpr double kHighestDip = 0.2;      // an octave up has to repeat at least this well
+    static constexpr double kNoHarmonicsDb = 0.0;     // between the line's harmonics, when the voice isn't an octave lower
+    static constexpr double kClearHarmonicsDb = 6.0;  // and when it is
+    static constexpr double kHarmonicsShare = 0.7;    // of kSureOctave that clear ones take off
     static constexpr double kFreeLeap = 7.0;        // semitones between pieces that cost nothing
     static constexpr double kFreeDistance = 8.0;    // and from the singing nearby
     static constexpr double kLeapCost = 2.0;        // per octave past that, less after a rest
@@ -214,7 +217,7 @@ public:
             viterbi(hops, low, high);
         }
         foldShortOctaves();
-        settleOctaves(hops, options.nearbyPitch);
+        settleOctaves(hops, decimated, (double)hop / factor, rate, options.nearbyPitch);
     }
 
     /*
@@ -313,7 +316,8 @@ private:
      and how far it lies from the singing within a few seconds. On a note that
      really is that high, twice its period repeats no better, so real leaps stay.
      */
-    void settleOctaves(const std::vector<Hop>& hops, double nearbyPitch) {
+    void settleOctaves(const std::vector<Hop>& hops, const std::vector<float>& audio, double hopSamples, double rate,
+                       double nearbyPitch) {
         struct Piece {
             size_t first, last;
             double pitch;
@@ -337,7 +341,9 @@ private:
         for (int round = 0; round < 2; ++round) {
             for (Piece& piece : pieces) {
                 piece.pitch = median({mPitch.begin() + (long)piece.first, mPitch.begin() + (long)piece.last + 1});
-                piece.cost = octaveCosts(hops, piece.first, piece.last);
+                piece.cost = octaveCosts(hops, piece.first, piece.last, [&] {
+                    return missedHarmonicsDb(audio, piece.first, piece.last, hopSamples, rate);
+                });
                 const double around = pitchAround(piece.first, piece.last, nearbyPitch);
                 for (int k = 0; around > 0.0 && k < 3; ++k) {
                     const double away = std::fabs(piece.pitch + 12.0 * (k - 1) - around);
@@ -379,8 +385,10 @@ private:
     }
 
     // What the sound says about slots `first` to `last`: the cost of moving them
-    // an octave down, of leaving them, and of moving them up.
-    std::array<double, 3> octaveCosts(const std::vector<Hop>& hops, size_t first, size_t last) const {
+    // an octave down, of leaving them, and of moving them up. `missedDb()` is
+    // how clearly the harmonics of a voice an octave lower show.
+    template <typename MissedDb>
+    std::array<double, 3> octaveCosts(const std::vector<Hop>& hops, size_t first, size_t last, MissedDb missedDb) const {
         const double unheard = 0.8;
         const double never = 1.0e6;
         const auto count = (double)(last - first + 1);
@@ -407,7 +415,10 @@ private:
         hereIsBetter = std::clamp(hereIsBetter, 0.0, kMostDoubt);
         std::array<double, 3> cost{never, 0.0, never};
         if (heardDown > 0.5) {
-            cost[0] = kSureOctave * std::max(0.0, 1.0 - downIsBetter);
+            // A raspy voice has these harmonics too, so they make moving down
+            // cheaper without ever making it free.
+            const double shown = std::clamp((missedDb() - kNoHarmonicsDb) / (kClearHarmonicsDb - kNoHarmonicsDb), 0.0, 1.0);
+            cost[0] = kSureOctave * std::max(0.0, 1.0 - std::max(downIsBetter, kHarmonicsShare * shown));
             cost[1] += kDoubtfulOctave * downIsBetter;
         }
         if (heardUp > 0.5) {
@@ -415,6 +426,45 @@ private:
             cost[2] = kDoubtfulOctave * hereIsBetter + kSureOctave * std::max(0.0, upDip - kHighestDip);
         }
         return cost;
+    }
+
+    /*
+     A note an octave lower than the line has harmonics half way between the
+     line's own. How far they stand above the gaps on either side of them, in
+     decibels, over slots `first` to `last`. 0 when the pitch is too low to
+     tell them apart.
+     */
+    double missedHarmonicsDb(const std::vector<float>& audio, size_t first, size_t last, double hopSamples, double rate) const {
+        double between = 0.0, gaps = 0.0;
+        const auto step = (size_t)std::max<int64_t>(1, slotsFor(0.01));
+        for (size_t s = first; s <= last; s += step) {
+            const double frequency = midiToFrequency(mPitch[s]);
+            if (frequency / 4.0 < 2.0 * rate / kWindow) {
+                continue;
+            }
+            const auto start = (int64_t)((double)s * hopSamples) - kWindow / 2;
+            for (int harmonic = 0; harmonic < 5 && (harmonic + 1) * frequency < 0.4 * rate; ++harmonic) {
+                between += powerAt(audio, start, (harmonic + 0.5) * frequency / rate);
+                gaps += (powerAt(audio, start, (harmonic + 0.25) * frequency / rate)
+                    + powerAt(audio, start, (harmonic + 0.75) * frequency / rate)) / 2.0;
+            }
+        }
+        return gaps > 0.0 ? 10.0 * std::log10((between + 1.0e-12) / (gaps + 1.0e-12)) : 0.0;
+    }
+
+    // The power at a frequency, in cycles per sample, over a Hann window from `start` (Goertzel).
+    static double powerAt(const std::vector<float>& audio, int64_t start, double frequency) {
+        const double turn = 2.0 * std::cos(2.0 * M_PI * frequency);
+        double one = 0.0, two = 0.0;
+        for (int i = 0; i < kWindow; ++i) {
+            const int64_t index = start + i;
+            const double sample = index >= 0 && index < (int64_t)audio.size() ? audio[(size_t)index] : 0.0;
+            const double window = 0.5 - 0.5 * std::cos(2.0 * M_PI * (i + 0.5) / kWindow);
+            const double now = window * sample + turn * one - two;
+            two = one;
+            one = now;
+        }
+        return one * one + two * two - turn * one * two;
     }
 
     // The middle of the singing within a few seconds of slots `first` to
