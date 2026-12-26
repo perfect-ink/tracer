@@ -791,6 +791,15 @@ private struct PlayheadFollower: View {
         return time >= start && time < start + shown * 0.9
     }
 
+    /// Where the page that shows `time` starts: just before it, or before the
+    /// whole loop when that fits, so it doesn't turn again on every pass.
+    private func turn(to time: Double) -> Double {
+        let lead = shown * 0.1
+        guard let loop, loop.contains(time) else { return time - lead }
+        let room = shown - (loop.upperBound - loop.lowerBound)
+        return room > 0 ? loop.lowerBound - min(lead, room / 2) : time - lead
+    }
+
     var body: some View {
         Color.clear
             .onChange(of: transport.playhead) { _, playhead in
@@ -800,7 +809,7 @@ private struct PlayheadFollower: View {
                 if shows(time, from: start) {
                     if pageStart == nil { pageStart = start }
                 } else {
-                    let turned = max(0, time - shown * 0.1)
+                    let turned = max(0, turn(to: time))
                     pageStart = turned
                     follow(turned)
                 }
