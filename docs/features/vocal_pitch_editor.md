@@ -73,6 +73,7 @@ Tracer records a vocal on the host timeline, traces its notes, and lets the pers
 - Live mode reports its latency change to the host when the Mode or Low Latency parameter is set from the UI or host; a change made by sample-accurate automation inside a render cycle isn't announced.
 - Live mode uses Tracer's own streaming PSOLA rather than a port of Stacker's `EpochTracker` and `PsolaVoice`; the two share the same approach.
 - A capture of a few seconds can still have a note an octave too high, since there's little singing around it to go by; a longer one rarely does.
+- A note marked because later passes disagreed is treated like any other doubtful one after the project is reopened, so two more passes can take the mark off or move it.
 - Matching the level keeps a moved note as loud as it was sung by power, not by how loud it sounds to the ear, so single peaks can go over the recording's, by up to 2 dB with Deeper and Younger. Hard Tune can bring up a little breath at quiet note ends.
 - Large sessions make large plugin states (about 5.5 MB per recorded minute at 48 kHz).
 
