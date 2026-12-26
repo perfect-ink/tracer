@@ -89,15 +89,17 @@ struct TracerMainView: View {
     }
 
     /// What the full toolbar needs, with room for "Capturing".
-    private static let fullToolbarWidth: CGFloat = 1010
+    private static let fullToolbarWidth: CGFloat = 1150
 
     private func toolbarContent(compact: Bool) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: compact ? 4 : 8) {
             LiveToggle(mode: parameterTree.global.mode, editorMode: editorMode)
                 .fixedSize()
             ModePicker(param: parameterTree.global.mode)
                 .labelStyle(compact ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
+            OverNotesPicker(mode: parameterTree.global.mode, param: parameterTree.global.keepNotes)
             RecordingStatus(transport: editor.transport)
+                .labelStyle(compact ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
             Spacer(minLength: 0)
             iconButton("arrow.uturn.backward", help: "Undo") { editor.undo() }
                 .keyboardShortcut("z", modifiers: .command)
@@ -282,6 +284,24 @@ private struct ModePicker: View {
             get: { TracerMode.index(param) },
             set: { param.value = AUValue($0) }
         ))
+        .help("Capture listens to the track and adds its notes. Play plays what's captured, with your edits")
+    }
+}
+
+/// What capturing over notes that are already there does, bound to the Keep
+/// Notes parameter. Only Capture has a use for it.
+private struct OverNotesPicker: View {
+    @ObservedObject var mode: ObservableAUParameter
+    @ObservedObject var param: ObservableAUParameter
+
+    var body: some View {
+        if TracerMode.index(mode) == TracerMode.record {
+            VoltaSegmentedControl("Capturing over notes", options: [
+                VoltaOption("Keep", value: true),
+                VoltaOption("Replace", value: false),
+            ], selection: $param.boolValue)
+            .help("Capturing over notes: Keep leaves them and only fills gaps. Replace captures them again. You can switch while capturing")
+        }
     }
 }
 
@@ -317,6 +337,7 @@ private struct RecordingStatus: View {
                 .lineLimit(1)
                 .font(.system(size: 11))
                 .foregroundStyle(.red)
+                .help("Capturing")
         } else if transport.droppedAudio {
             Text("Some audio was missed while capturing")
                 .lineLimit(1)

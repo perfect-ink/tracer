@@ -3,9 +3,8 @@ import Combine
 import SwiftUI
 import VoltaNative
 
-/// Capture mode's controls: the collapsible Note Detection section, whether
-/// capturing leaves existing notes alone, and whether pitch bends go out with
-/// the MIDI notes.
+/// Capture mode's controls: the collapsible Note Detection section, and
+/// whether pitch bends go out with the MIDI notes.
 struct ParameterControlsView: View {
     var parameterTree: ObservableAUParameterGroup
     let rawParameterTree: AUParameterTree
@@ -14,33 +13,10 @@ struct ParameterControlsView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 20) {
             NoteDetectionView(global: parameterTree.global, rawParameterTree: rawParameterTree, editor: editor)
-            VStack(alignment: .leading, spacing: 12) {
-                OverNotesPicker(param: parameterTree.global.keepNotes)
-                ParameterToggle(param: parameterTree.global.pitchBendEnable)
-            }
-            .fixedSize()
-            .padding(.top, 2)
+            ParameterToggle(param: parameterTree.global.pitchBendEnable)
+                .fixedSize()
+                .padding(.top, 2)
         }
-    }
-}
-
-/// What capturing over notes that are already there does, bound to the Keep Notes parameter.
-private struct OverNotesPicker: View {
-    static let title = "Capturing over notes"
-    @ObservedObject var param: ObservableAUParameter
-    @Environment(\.voltaPalette) private var palette
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(Self.title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(palette.secondary)
-            VoltaSegmentedControl(Self.title, options: [
-                VoltaOption("Keep", value: true),
-                VoltaOption("Replace", value: false),
-            ], selection: $param.boolValue)
-        }
-        .help("Keep leaves your notes as they are and only adds notes where there are none. Replace captures them again. You can switch while capturing")
     }
 }
 
