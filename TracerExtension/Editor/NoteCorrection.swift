@@ -33,10 +33,10 @@ extension TracedNote {
         return note
     }
 
-    /// Whether the note still plays when and at the pitch it was traced.
+    /// Whether the note still plays when and at the pitch it was traced, in the octave it was heard.
     /// Knob settings don't count.
     var isWhereTraced: Bool {
-        start == sourceStart && end == sourceEnd && pitch == center.rounded() && drawnCurve == nil
+        start == sourceStart && end == sourceEnd && pitch == center.rounded() && drawnCurve == nil && octaveOffset == 0
     }
 
     /// Whether the note is just as it was traced, apart from settings made for

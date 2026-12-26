@@ -182,6 +182,23 @@ let TracerParameterSpecs = ParameterTreeSpec {
             defaultValue: 0.0,
             valueStrings: LiveScaleNames.midiFallbacks
         )
+        // The widest range means any voice.
+        ParameterSpec(
+            address: .voiceLowest,
+            identifier: "voiceLowest",
+            name: "Voice Lowest",
+            units: .midiNoteNumber,
+            valueRange: AUValue(VoiceRange.any.lowest)...AUValue(VoiceRange.any.highest),
+            defaultValue: AUValue(VoiceRange.any.lowest)
+        )
+        ParameterSpec(
+            address: .voiceHighest,
+            identifier: "voiceHighest",
+            name: "Voice Highest",
+            units: .midiNoteNumber,
+            valueRange: AUValue(VoiceRange.any.lowest)...AUValue(VoiceRange.any.highest),
+            defaultValue: AUValue(VoiceRange.any.highest)
+        )
         ParameterGroupSpec(identifier: "scaleNotes", name: "Custom Scale", children: (0..<12).map { pitchClass in
             ParameterSpec(
                 address: TracerParameterAddress.scaleNoteC.rawValue + AUParameterAddress(pitchClass),

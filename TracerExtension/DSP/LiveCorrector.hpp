@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "HopAnalysis.hpp"
 #include "PsolaGrain.hpp"
 #include "StreamingPsola.hpp"
 #include "YinPitchDetector.hpp"
@@ -48,6 +49,7 @@ public:
         double formantSemitones = 0.0;
         double gateDb = -40.0;
         double sensitivity = 0.5;
+        tracing::VoiceRange voice;    // settles close calls between octaves
         // A note held on the MIDI input, or -1. It overrides the scale.
         int midiNote = -1;
         // With no MIDI note held, leave the pitch as sung instead of

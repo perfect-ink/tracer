@@ -37,7 +37,7 @@ double PsolaRenderer::slowPitch(const TimelineAudio& audio, const TracerNoteData
         const float pitch = audio.curveAtHop(index);
         if (pitch > 0.0f) {
             const double weight = (double)(reach + 1 - std::llabs(index - center));
-            sum += weight * (double)pitch;
+            sum += weight * (double)(pitch + note.octaveOffset);
             weights += weight;
         }
     }
@@ -106,7 +106,13 @@ void PsolaRenderer::render(const TimelineAudio& audio, const EditSnapshot& edits
         const double outputSeconds = mark / mSampleRate;
         const double sourceSeconds = edits.sourceTime(outputSeconds);
         const double source = sourceSeconds * mSampleRate;
-        float sung = audio.pitchAt(source);
+        const int noteIndex = edits.noteAt(outputSeconds);
+        const float octaveOffset = noteIndex < 0 ? 0.0f : edits.notes[(size_t)noteIndex].octaveOffset;
+        const auto sungAt = [&](double sample) {
+            const float pitch = audio.pitchAt(sample);
+            return pitch > 0.0f ? pitch + octaveOffset : 0.0f;
+        };
+        float sung = sungAt(source);
         const bool voiced = sung > 0.0f;
         const auto periodOf = [&](float pitch) {
             return std::clamp(mSampleRate / midiToFrequency(pitch), minPeriod, mMaxPeriod);
@@ -114,7 +120,7 @@ void PsolaRenderer::render(const TimelineAudio& audio, const EditSnapshot& edits
         if (voiced) {
             // This mark's period lasts until the next mark, so it takes the
             // pitch half way there. The pitch at the mark itself lags a slide.
-            const float ahead = audio.pitchAt(source + periodOf(sung) / 2.0);
+            const float ahead = sungAt(source + periodOf(sung) / 2.0);
             if (ahead > 0.0f && std::fabs(ahead - sung) <= TimelineAudio::kLargestSlide) {
                 sung = ahead;
             }

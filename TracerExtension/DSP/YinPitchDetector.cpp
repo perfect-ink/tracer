@@ -111,7 +111,28 @@ int YinPitchDetector::candidates(const float* window, PitchCandidate* out, int m
     return count;
 }
 
-PitchEstimate YinPitchDetector::analyze(const float* window) {
+int YinPitchDetector::movedInside(int tau, double lowTau, double highTau) const {
+    const int first = std::max(2, (int)std::ceil(lowTau));
+    const int last = std::min(mMaxLag - 1, (int)std::floor(highTau));
+    const auto isDip = [&](int t) { return mCmndf[t] <= mCmndf[t - 1] && mCmndf[t] <= mCmndf[t + 1]; };
+    double deepest = kRangeCeiling;
+    for (int t = first; t <= last; ++t) {
+        if (isDip(t)) {
+            deepest = std::min(deepest, mCmndf[t]);
+        }
+    }
+    for (int t = first; deepest < kRangeCeiling && t <= last; ++t) {
+        if (isDip(t) && mCmndf[t] <= deepest + kRangeMargin) {
+            double lag = 0.0, here = 0.0, inside = 0.0;
+            refine(tau, lag, here);
+            refine(t, lag, inside);
+            return tau > highTau || inside < here * kDeeperShare - kDeeperBy ? t : tau;
+        }
+    }
+    return tau;
+}
+
+PitchEstimate YinPitchDetector::analyze(const float* window, double lowestHz, double highestHz) {
     PitchEstimate result;
     if (mMaxLag < 2 || mWindowSize <= 0) {
         return result;
@@ -142,6 +163,12 @@ PitchEstimate YinPitchDetector::analyze(const float* window) {
             }
         }
         tauEstimate = bestTau;
+    }
+
+    const double lowTau = mSampleRate / highestHz;
+    const double highTau = lowestHz > 0.0 ? mSampleRate / lowestHz : (double)mMaxLag;
+    if (tauEstimate < lowTau || tauEstimate > highTau) {
+        tauEstimate = movedInside(tauEstimate, lowTau, highTau);
     }
 
     // Parabolic interpolation around the chosen minimum for sub-sample lag accuracy.

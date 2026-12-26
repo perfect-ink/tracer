@@ -8,6 +8,7 @@
 #include "Biquad.hpp"
 #include "EditModel.hpp"
 #include "MidiMath.hpp"
+#include "OctaveCheck.hpp"
 #include "PitchTrack.hpp"
 #include "TimelineAudio.hpp"
 
@@ -25,6 +26,7 @@ struct TraceOptions {
     double noteSplit = 0.5;      // see pitchtrack::Options
     double joinGapSeconds = 0.0;
     double nearbyPitch = 0.0;
+    bool checksOctaves = true;   // mark notes that might be an octave off (OctaveCheck.hpp)
 };
 
 /*
@@ -81,13 +83,20 @@ public:
         const double hopSeconds = (double)hop / sampleRate;
         addSegment(TraceEvent::SegmentStart, startSeconds);
         uint32_t id = kFirstNoteId;
-        for (const pitchtrack::Note& note : tracker.notes()) {
+        const std::vector<pitchtrack::Note> notes = tracker.notes();
+        std::vector<int> others(notes.size(), 0);
+        if (options.checksOctaves) {
+            others = octavecheck::otherOctaves(filtered.data(), count, sampleRate, hop, notes);
+        }
+        for (size_t i = 0; i < notes.size(); ++i) {
+            const pitchtrack::Note& note = notes[i];
             TraceEvent start;
             start.kind = TraceEvent::NoteStart;
             start.id = id;
             start.time = startSeconds + (double)note.firstSlot * hopSeconds;
             start.value = std::round(note.pitch);
             start.velocity = decibelsToVelocity(note.levelDb, options.gateThresholdDb) / 127.0f;
+            start.otherOctave = (float)others[i];
             mEvents.push_back(start);
             TraceEvent end = start;
             end.kind = TraceEvent::NoteEnd;

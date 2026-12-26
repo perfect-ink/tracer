@@ -69,7 +69,8 @@ void LiveCorrector::analyze() {
         mWindowBuffer[(size_t)i] = mHistory.sampleAt(end - mWindow + i);
     }
     const tracing::HopResult result = tracing::analyze(mDetector, mWindowBuffer.data(), mWindow,
-                                                       (float)mSettings.gateDb, (float)mSettings.sensitivity);
+                                                       (float)mSettings.gateDb, (float)mSettings.sensitivity,
+                                                       0, 127, mSettings.voice);
     const bool voiced = result.gatesPassed;
     const double hopSeconds = (double)mHop / mSampleRate;
 

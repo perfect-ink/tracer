@@ -27,6 +27,14 @@ struct HopResult {
     float levelDb = -120.0f;    // the window's level
 };
 
+// How low and high the singer goes, as MIDI notes. Unlike the lowest and
+// highest note, which silence what's outside them, this only settles which
+// octave a doubtful pitch is in.
+struct VoiceRange {
+    double lowest = 0.0;
+    double highest = 127.0;
+};
+
 inline float rms(const float* samples, int count) {
     double sumSquares = 0.0;
     for (int i = 0; i < count; ++i) {
@@ -37,9 +45,9 @@ inline float rms(const float* samples, int count) {
 
 inline HopResult analyze(YinPitchDetector& detector, const float* window, int windowSize,
                          float gateThresholdDb, float sensitivity,
-                         int lowestNote = 0, int highestNote = 127) {
+                         int lowestNote = 0, int highestNote = 127, VoiceRange voice = {}) {
     HopResult result;
-    PitchEstimate estimate = detector.analyze(window);
+    PitchEstimate estimate = detector.analyze(window, midiToFrequency(voice.lowest), midiToFrequency(voice.highest));
     result.frequencyHz = estimate.frequencyHz;
     const float rmsDb = amplitudeToDecibels(rms(window, windowSize));
     result.gatesPassed = estimate.valid && rmsDb >= gateThresholdDb && estimate.confidence >= sensitivity;

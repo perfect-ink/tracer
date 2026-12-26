@@ -21,6 +21,8 @@ struct LiveView: View {
                     .toggleStyle(.voltaSwitch)
                     .fixedSize()
                     .help("For singing through on stage: 5 ms behind instead of 32. The first moment of each note comes out as sung")
+                VoiceRangeControl(lowest: parameterTree.live.voiceLowest, highest: parameterTree.live.voiceHighest,
+                                  rawParameterTree: rawParameterTree, editor: editor)
                 Spacer()
             }
             // As tall as the editor's toolbar, so the Live switch stays put.

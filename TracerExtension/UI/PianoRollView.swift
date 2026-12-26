@@ -545,27 +545,28 @@ struct PianoRollView: View {
             }
 
             context.fill(shape, with: .color(accent.opacity(selected ? 0.75 : 0.35)))
-            context.stroke(shape, with: .color(accent.opacity(selected ? 1 : 0.6)), lineWidth: selected ? 1.5 : 1)
+            let outline = note.isDoubtful ? VoltaTone.warning.color(accent: accent) : accent
+            context.stroke(shape, with: .color(outline.opacity(selected ? 1 : 0.6)), lineWidth: selected ? 1.5 : 1)
             drawCurve(for: note, in: &context, selected: selected)
         }
         drawNames(in: &context)
     }
 
     /// Each note's name: inside the note, or just above one too short to hold
-    /// it. Where names would overlap, a selected note's wins, then the earlier.
+    /// it, with a question mark when it might be an octave off. Where names would overlap, a selected note's wins, then the earlier.
     private func drawNames(in context: inout GraphicsContext) {
-        var names: [Int: (text: GraphicsContext.ResolvedText, size: CGSize)] = [:]
+        var names: [String: (text: GraphicsContext.ResolvedText, size: CGSize)] = [:]
         var drawn: [CGRect] = []
         let ordered = editor.notes.map { (note: $0, selected: editor.selection.contains($0.id)) }
             .sorted { $0.selected != $1.selected ? $0.selected : $0.note.start < $1.note.start }
         for (note, _) in ordered {
-            let pitch = Int(note.pitch.rounded())
-            if names[pitch] == nil {
-                let text = context.resolve(Text(TracedNote.name(of: pitch))
+            let title = TracedNote.name(of: Int(note.pitch.rounded())) + (note.isDoubtful ? "?" : "")
+            if names[title] == nil {
+                let text = context.resolve(Text(title)
                     .font(.system(size: 9, weight: .medium)).foregroundStyle(palette.text))
-                names[pitch] = (text, text.measure(in: CGSize(width: 100, height: 100)))
+                names[title] = (text, text.measure(in: CGSize(width: 100, height: 100)))
             }
-            guard let name = names[pitch] else { continue }
+            guard let name = names[title] else { continue }
             let frame = layout.rect(for: note)
             let fits = frame.width >= name.size.width + 8
             let box = CGRect(origin: fits ? CGPoint(x: frame.minX + 4, y: frame.midY - name.size.height / 2)

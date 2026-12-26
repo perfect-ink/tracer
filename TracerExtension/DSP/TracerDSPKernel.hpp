@@ -21,6 +21,7 @@
 #include "NoteStateMachine.hpp"
 #include "NoteTracer.hpp"
 #include "OfflineTracer.hpp"
+#include "PassAudio.hpp"
 #include "PsolaRenderer.hpp"
 #include "Quantize.hpp"
 #include "Resampler.hpp"
@@ -78,6 +79,7 @@ struct TracerEditorState {
     TimelineAudio audio;
     SnapshotExchange edits;
     NoteTracer::EventQueue events;
+    PassAudio passAudio;
     std::atomic<double> playheadSeconds{0.0};
     std::atomic<double> recordHeadSeconds{0.0};
     std::atomic<bool> recording{false};
@@ -220,6 +222,13 @@ public:
             case TracerParameterAddress::highestNote:
                 mHighestNote = (int)std::lround(value);
                 break;
+            // Half a semitone past each end still counts as that note.
+            case TracerParameterAddress::voiceLowest:
+                mLiveSettings.voice.lowest = value - 0.5;
+                break;
+            case TracerParameterAddress::voiceHighest:
+                mLiveSettings.voice.highest = value + 0.5;
+                break;
             case TracerParameterAddress::keepNotes:
                 mKeepNotes = value >= 0.5f;
                 break;
@@ -281,6 +290,10 @@ public:
                 return (AUValue)mHighestNote;
             case TracerParameterAddress::inputLevel:
                 return mMeterInputDb;
+            case TracerParameterAddress::voiceLowest:
+                return (AUValue)(mLiveSettings.voice.lowest + 0.5);
+            case TracerParameterAddress::voiceHighest:
+                return (AUValue)(mLiveSettings.voice.highest - 0.5);
             case TracerParameterAddress::keepNotes:
                 return mKeepNotes ? 1.0f : 0.0f;
             case TracerParameterAddress::noteSplit:
@@ -471,6 +484,10 @@ public:
         snapshot.regionCount = regionCount;
         mEditor->edits.publish();
     }
+
+    // What each pass sang, block by block: next, then read its samples (PassAudio.hpp).
+    bool nextPassAudio(PassAudioBlock& block) { return mEditor->passAudio.next(block); }
+    void readPassAudio(float* out, int64_t count) { mEditor->passAudio.read(out, count); }
 
     bool popTraceEvent(TraceEvent& event) { return mEditor->events.pop(event); }
 
@@ -685,6 +702,7 @@ private:
                 mEditor->droppedAudio.store(true, std::memory_order_relaxed);
             }
         });
+        mEditor->passAudio.write(timeline, input, (int64_t)frameCount);
         mRecordExpected = timeline + (int64_t)frameCount;
         mEditor->recordHeadSeconds.store((double)mRecordExpected / mSampleRate, std::memory_order_relaxed);
     }

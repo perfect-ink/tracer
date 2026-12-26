@@ -64,6 +64,7 @@ struct Note {
     int64_t lastSlot;
     double pitch;       // median sung pitch while held, fractional MIDI
     float levelDb;      // loudest hop
+    float octaveMargin; // how clearly this octave beat the ones beside it; 0 = not at all
 };
 
 class Tracker {
@@ -101,6 +102,7 @@ public:
     static constexpr double kDoubtfulOctave = 0.3;  // the cost of keeping one the sound does speak against
     static constexpr double kDoubtfulRise = 0.5;    // and of moving a piece up when it does
     static constexpr double kMostDoubt = 2.5;
+    static constexpr double kNever = 1.0e6;
     static constexpr double kEvenDip = 0.005;       // dips under this are as good as each other
     static constexpr double kHighestDip = 0.2;      // an octave up has to repeat at least this well
     static constexpr double kNoHarmonicsDb = 0.0;     // between the line's harmonics, when the voice isn't an octave lower
@@ -125,6 +127,7 @@ public:
         const int64_t slots = std::max<int64_t>(0, (count + hop - 1) / hop);
         mPitch.assign((size_t)slots, 0.0f);
         mLevelDb.assign((size_t)slots, -120.0f);
+        mOctaveMargin.assign((size_t)slots, 0.0f);
         if (slots == 0) {
             return;
         }
@@ -352,33 +355,48 @@ private:
                     piece.cost[(size_t)k] += kDistanceCost * std::max(0.0, away - kFreeDistance) / 12.0;
                 }
             }
-            std::array<double, 3> total = pieces[0].cost;
-            std::vector<std::array<int, 3>> from(pieces.size());
-            for (size_t i = 1; i < pieces.size(); ++i) {
+            const auto leapCost = [&](size_t i, int before, int after) {  // from piece i - 1 to piece i
                 const double rest = (double)(pieces[i].first - pieces[i - 1].last - 1) * mHopSeconds;
-                std::array<double, 3> next{};
+                const double leap = std::fabs(pieces[i].pitch - pieces[i - 1].pitch + 12.0 * (after - before));
+                return kLeapCost * std::exp(-rest) * std::max(0.0, leap - kFreeLeap) / 12.0;
+            };
+            // The cheapest way to each octave of each piece from the start, and on from there to the end.
+            const std::array<double, 3> unknown = {kNever, kNever, kNever};
+            std::vector<std::array<double, 3>> upTo(pieces.size(), unknown), onward(pieces.size(), unknown);
+            upTo.front() = pieces.front().cost;
+            onward.back() = {0.0, 0.0, 0.0};
+            for (size_t i = 1; i < pieces.size(); ++i) {
                 for (int k = 0; k < 3; ++k) {
-                    next[(size_t)k] = std::numeric_limits<double>::infinity();
                     for (int j = 0; j < 3; ++j) {
-                        const double leap = std::fabs(pieces[i].pitch - pieces[i - 1].pitch + 12.0 * (k - j));
-                        const double cost = total[(size_t)j] + pieces[i].cost[(size_t)k]
-                            + kLeapCost * std::exp(-rest) * std::max(0.0, leap - kFreeLeap) / 12.0;
-                        if (cost < next[(size_t)k]) {
-                            next[(size_t)k] = cost;
-                            from[i][(size_t)k] = j;
-                        }
+                        upTo[i][(size_t)k] = std::min(upTo[i][(size_t)k],
+                                                      upTo[i - 1][(size_t)j] + pieces[i].cost[(size_t)k] + leapCost(i, j, k));
                     }
                 }
-                total = next;
+            }
+            for (size_t i = pieces.size() - 1; i > 0; --i) {
+                for (int j = 0; j < 3; ++j) {
+                    for (int k = 0; k < 3; ++k) {
+                        onward[i - 1][(size_t)j] = std::min(onward[i - 1][(size_t)j],
+                                                            onward[i][(size_t)k] + pieces[i].cost[(size_t)k] + leapCost(i, j, k));
+                    }
+                }
             }
             bool moved = false;
-            int k = (int)(std::min_element(total.begin(), total.end()) - total.begin());
-            for (size_t i = pieces.size(); i-- > 0;) {
-                for (size_t s = pieces[i].first; k != 1 && s <= pieces[i].last; ++s) {
-                    mPitch[s] += 12.0f * (float)(k - 1);
-                    moved = true;
+            for (size_t i = 0; i < pieces.size(); ++i) {
+                std::array<double, 3> whole{};
+                for (size_t k = 0; k < 3; ++k) {
+                    whole[k] = upTo[i][k] + onward[i][k];
                 }
-                k = i > 0 ? from[i][(size_t)k] : k;
+                const auto best = std::min_element(whole.begin(), whole.end());
+                const auto k = (int)(best - whole.begin());
+                const double cheapest = *best;
+                *best = std::numeric_limits<double>::infinity();
+                const double margin = *std::min_element(whole.begin(), whole.end()) - cheapest;
+                for (size_t s = pieces[i].first; s <= pieces[i].last; ++s) {
+                    mPitch[s] += 12.0f * (float)(k - 1);
+                    mOctaveMargin[s] = (float)margin;
+                }
+                moved = moved || k != 1;
             }
             if (!moved) {
                 return;
@@ -392,7 +410,6 @@ private:
     template <typename MissedDb>
     std::array<double, 3> octaveCosts(const std::vector<Hop>& hops, size_t first, size_t last, MissedDb missedDb) const {
         const double unheard = 0.8;
-        const double never = 1.0e6;
         const auto count = (double)(last - first + 1);
         double upDip = 0.0, downIsBetter = 0.0, hereIsBetter = 0.0;  // the last two: than the octave above
         double heardDown = 0.0, heardUp = 0.0;
@@ -415,7 +432,7 @@ private:
         }
         downIsBetter = std::clamp(downIsBetter, 0.0, kMostDoubt);
         hereIsBetter = std::clamp(hereIsBetter, 0.0, kMostDoubt);
-        std::array<double, 3> cost{never, 0.0, never};
+        std::array<double, 3> cost{kNever, 0.0, kNever};
         // A raspy voice has these harmonics too, so they make the lower octave
         // cheaper without ever making it free. A breath can look like them for a moment.
         const auto lowerShows = [&](double higher) {
@@ -647,6 +664,7 @@ private:
                     last.pitch = (last.pitch * before + note.pitch * added) / (before + added);
                     last.lastSlot = note.lastSlot;
                     last.levelDb = std::max(last.levelDb, note.levelDb);
+                    last.octaveMargin = std::min(last.octaveMargin, note.octaveMargin);
                     continue;
                 }
             }
@@ -822,7 +840,8 @@ private:
             }
         }
         for (Part& part : parts) {
-            out.push_back(Note{part.first, part.last, median(part.pitches), loudest(part.first, part.last)});
+            out.push_back(Note{part.first, part.last, median(part.pitches), loudest(part.first, part.last),
+                               octaveMargin(part.first, part.last)});
         }
     }
 
@@ -846,6 +865,10 @@ private:
         return *std::max_element(mLevelDb.begin() + first, mLevelDb.begin() + last + 1);
     }
 
+    float octaveMargin(int64_t first, int64_t last) const {
+        return *std::min_element(mOctaveMargin.begin() + first, mOctaveMargin.begin() + last + 1);
+    }
+
     double mHopSeconds = 0.0;
     double mNewNoteCost = kNewNoteCost;
     double mShortestNote = kShortestNote;
@@ -853,6 +876,7 @@ private:
     double mJoinGapSeconds = 0.0;
     std::vector<float> mPitch;
     std::vector<float> mLevelDb;
+    std::vector<float> mOctaveMargin;
 };
 
 }  // namespace pitchtrack

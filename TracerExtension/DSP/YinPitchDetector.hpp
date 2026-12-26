@@ -20,8 +20,10 @@ class YinPitchDetector {
 public:
     void prepare(double sampleRate, int windowSize);
 
-    // `window` must point to exactly windowSize samples.
-    PitchEstimate analyze(const float* window);
+    // `window` must point to exactly windowSize samples. A pitch outside
+    // `lowestHz` to `highestHz` gives way to one inside that repeats well
+    // enough, and otherwise stays.
+    PitchEstimate analyze(const float* window, double lowestHz = 0.0, double highestHz = 1.0e9);
 
     // Every dip below kCandidateCeiling, in order of period (shortest
     // first), up to `maxCount`. Offline tracing keeps them all and picks the
@@ -41,9 +43,19 @@ private:
      */
     int withoutOctaveError(int tau) const;
 
+    // The dip to use for the one at `tau`, which is outside [lowTau, highTau]:
+    // the first inside about as deep as the deepest there, or `tau` itself.
+    int movedInside(int tau, double lowTau, double highTau) const;
+
     static constexpr double kAbsoluteThreshold = 0.10;
     static constexpr double kOctaveDepth = 0.5;    // how much shallower the longer period's dip must be
     static constexpr double kOctaveMargin = 0.04;  // and by at least this
+    static constexpr double kRangeCeiling = 0.35;  // the shallowest dip a pitch inside the range can have
+    static constexpr double kRangeMargin = 0.05;   // dips this close count as equally deep
+    // Twice a high note's period repeats just as well, so moving down into
+    // the range takes a dip that's this much deeper: singing above it stays.
+    static constexpr double kDeeperShare = 0.9;
+    static constexpr double kDeeperBy = 0.002;
     static constexpr double kCandidateCeiling = 0.8;
     static constexpr double kMinFrequencyHz = 55.0;
     static constexpr double kMaxFrequencyHz = 1500.0;

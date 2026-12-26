@@ -83,6 +83,12 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     /// Goes up when the whole recording is swapped, so late traces are dropped.
     private var recordingNumber = 0
 
+    // Later passes over kept notes; see `compare(_:sungIn:)`.
+    private var passRuns: [PassRun] = []
+    private var octaveVotes = OctaveVotes()
+    /// Some notes come from a session saved before octaves were checked.
+    private var hasUncheckedNotes = false
+
     // Note Detection changes; see `findNotesAgain()`.
     private var detectionChanged = false
     private var isSearching = false
@@ -134,6 +140,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         while audioUnit.kernel.popTraceEvent(&event) {
             handle(event)
         }
+        collectPassAudio()
 
         let playhead = audioUnit.kernel.playheadSeconds()
         if transport.playhead != playhead { transport.playhead = playhead }
@@ -167,6 +174,9 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         updateHostMeter()
         if detectionChanged, !isSearching, liveRegion == nil, pendingTraces.isEmpty {
             findNotesAgain()
+        }
+        if hasUncheckedNotes, !detectionChanged, !isSearching, liveRegion == nil, pendingTraces.isEmpty {
+            checkSavedOctaves()
         }
         let slow = findingSince.map { CACurrentMediaTime() - $0 > 0.3 } ?? false
         if isFindingNotes != slow { isFindingNotes = slow }
@@ -224,6 +234,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
                 noteReplaced(region)
             }
             let captured = passKeepsNotes ? regions : []
+            let sung = takePassAudio(sungIn: region)
+            if passKeepsNotes, let sung { compare(sung, sungIn: region) }
             regions = RecordedRegion.merged(regions + [region])
             liveRegion = nil
             openNotes = [:]
@@ -290,7 +302,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
                 guard let start = started.removeValue(forKey: event.id),
                       event.time - start.time >= TracedNote.minimumLength * 2 else { continue }
                 traced.append(TracedNote(sourceStart: start.time, sourceEnd: event.time,
-                                         center: event.value, velocity: Double(start.velocity) * 127))
+                                         center: event.value, velocity: Double(start.velocity) * 127,
+                                         otherOctave: Double(start.otherOctave)))
             default:
                 break
             }
@@ -337,6 +350,120 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         var samples = [Float](repeating: 0, count: Int(count))
         audioUnit.kernel.copyAudio(first, &samples, count)
         return (first, samples)
+    }
+
+    // MARK: - Listening to later passes
+
+    /// What one pass sang, without the gaps the recording has where notes are kept.
+    private struct PassRun {
+        var start: Int64
+        var end: Int64
+        var samples: [Float]
+    }
+    /// Passes longer than this aren't compared, so a long take isn't held in memory twice.
+    private static let longestPass = 300.0
+
+    private func collectPassAudio() {
+        guard let audioUnit else { return }
+        let sampleRate = audioUnit.kernel.sampleRate()
+        var block = PassAudioBlock()
+        while audioUnit.kernel.nextPassAudio(&block) {
+            var samples = [Float](repeating: 0, count: Int(block.count))
+            audioUnit.kernel.readPassAudio(&samples, block.count)
+            // Hosts round where they are, so a take can skip or repeat a few samples.
+            let step = passRuns.last.map { block.start - $0.end }
+            guard let step, abs(step) <= Int64(0.01 * sampleRate), abs(step) < block.count else {
+                passRuns.append(PassRun(start: block.start, end: block.start + block.count, samples: samples))
+                continue
+            }
+            let last = passRuns.count - 1
+            passRuns[last].end = block.start + block.count
+            if Double(passRuns[last].end - passRuns[last].start) > Self.longestPass * sampleRate {
+                passRuns[last].samples = []
+            } else {
+                passRuns[last].samples += [Float](repeating: 0, count: Int(max(0, step)))
+                passRuns[last].samples += samples.dropFirst(Int(max(0, -step)))
+            }
+        }
+    }
+
+    /// The audio of the pass that just ended, or nil if some of it was missed or it was too long.
+    private func takePassAudio(sungIn region: RecordedRegion) -> PassRun? {
+        guard let audioUnit else { return nil }
+        collectPassAudio()
+        let sampleRate = audioUnit.kernel.sampleRate()
+        // The next pass may have begun already.
+        let index = passRuns.firstIndex {
+            abs(Double($0.start) / sampleRate - region.start) < 0.05 && abs(Double($0.end) / sampleRate - region.end) < 0.05
+        }
+        defer { passRuns.removeFirst(index.map { $0 + 1 } ?? max(0, passRuns.count - 1)) }
+        guard let index, passRuns[index].samples.count == Int(passRuns[index].end - passRuns[index].start) else { return nil }
+        return passRuns[index]
+    }
+
+    /*
+     Keep Notes leaves the notes that are there alone, but a pass that sings
+     them again can still say which octave a doubtful one is in (see
+     OctaveVotes.swift). Traces the pass off the main thread and settles what it can.
+     */
+    private func compare(_ run: PassRun, sungIn region: RecordedRegion) {
+        guard let audioUnit else { return }
+        let doubtful = notes.contains {
+            $0.isDoubtful && $0.isWhereTraced && $0.sourceStart < region.end && $0.sourceEnd > region.start
+        }
+        guard doubtful else { return }
+        let sampleRate = audioUnit.kernel.sampleRate()
+        let hop = Int64(audioUnit.kernel.hopSize())
+        let first = (run.start + hop - 1) / hop * hop
+        let samples = Array(run.samples.dropFirst(Int(first - run.start)))
+        guard samples.count > Int(hop) else { return }
+        let options = traceOptions(for: region)
+        let recording = recordingNumber
+        Task { @MainActor [weak self] in
+            let take = await Task.detached(priority: .utility) { [options] in
+                AudioImport.trace(samples, sampleRate: sampleRate, startSample: first, options: options)
+            }.value
+            guard let self, self.recordingNumber == recording, let audioUnit = self.audioUnit else { return }
+            let verdicts = self.octaveVotes.count(Self.tracedNotes(from: take.events),
+                                                  for: self.notes.filter(\.isWhereTraced)) { note in
+                let start = max(first, Int64(note.sourceStart * sampleRate))
+                let end = min(first + Int64(samples.count), Int64(note.sourceEnd * sampleRate))
+                guard end > start else { return false }
+                var kept = [Float](repeating: 0, count: Int(end - start))
+                audioUnit.kernel.copyAudio(start, &kept, end - start)
+                return !OctaveVotes.isSameRecording(kept, Array(samples[Int(start - first)..<Int(end - first)]))
+            }
+            guard !verdicts.isEmpty else { return }
+            // Like capturing, not an edit: undo keeps it.
+            self.notes = self.notes.settlingOctaves(verdicts)
+            self.changeHistory { $0.notes = $0.notes.settlingOctaves(verdicts) }
+        }
+    }
+
+    /// Marks the doubtful notes of a session saved before Tracer checked
+    /// octaves, by tracing its audio again. Nothing else about them changes.
+    private func checkSavedOctaves() {
+        hasUncheckedNotes = false
+        guard let audioUnit else { return }
+        let takes = regions.compactMap { region in
+            capturedAudio(in: region).map { (first: $0.first, samples: $0.samples, options: traceOptions(for: region)) }
+        }
+        guard !takes.isEmpty else { return }
+        let sampleRate = audioUnit.kernel.sampleRate()
+        let recording = recordingNumber
+        Task { @MainActor [weak self] in
+            let traced = await Task.detached(priority: .utility) {
+                takes.map { AudioImport.trace($0.samples, sampleRate: sampleRate, startSample: $0.first, options: $0.options) }
+            }.value
+            guard let self, self.recordingNumber == recording else { return }
+            let found = traced.flatMap { Self.tracedNotes(from: $0.events) }
+            let open = Set(self.openNotes.values)
+            func check(_ notes: [TracedNote]) -> [TracedNote] {
+                notes.filter { !open.contains($0.id) }.checkingOctaves(against: found) + notes.filter { open.contains($0.id) }
+            }
+            self.notes = check(self.notes)
+            self.changeHistory { $0.notes = check($0.notes) }
+        }
     }
 
     // MARK: - Finding notes again
@@ -459,7 +586,8 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         guard count > hop else { return }
         var samples = [Float](repeating: 0, count: Int(count))
         audioUnit.kernel.copyAudio(first, &samples, count)
-        let options = traceOptions(for: RecordedRegion(start: windowStart, end: windowEnd))
+        var options = traceOptions(for: RecordedRegion(start: windowStart, end: windowEnd))
+        options.checksOctaves = false  // the trace once the take ends does
         gapFillRunning = true
         Task { @MainActor [weak self] in
             let take = await Task.detached(priority: .utility) { [options] in
@@ -754,6 +882,25 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         notes = moved
     }
 
+    /// Puts right the octave the selected notes were heard in, without changing their sound.
+    func moveHeardOctave(bySemitones semitones: Double) {
+        guard !selection.isEmpty else { return }
+        checkpoint()
+        notes = notes.map { selection.contains($0.id) ? $0.heardOctave(movedBy: semitones) : $0 }
+    }
+
+    /// Takes the mark off the selected notes: the octave they were heard in is right.
+    func confirmHeardOctave() {
+        guard !selection.isEmpty else { return }
+        checkpoint()
+        notes = notes.map { note in
+            guard selection.contains(note.id) else { return note }
+            var confirmed = note
+            confirmed.otherOctave = 0
+            return confirmed
+        }
+    }
+
     func deleteSelected() {
         guard !selection.isEmpty else { return }
         checkpoint()
@@ -944,6 +1091,9 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         replacedRegions = []
         deletedRegions = []
         unfiledNotes = []
+        passRuns = []
+        octaveVotes = OctaveVotes()
+        hasUncheckedNotes = false
         detectionChanged = false
         needsPublish = true
     }
@@ -953,6 +1103,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private struct CachedCurve {
         let sourceStart: Double
         let sourceEnd: Double
+        let octaveOffset: Double
         let values: [Float]
     }
     private var curveCache: [UUID: CachedCurve] = [:]
@@ -966,14 +1117,19 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         let hopSeconds = Double(hop) / sampleRate
         let firstHop = Int64((note.sourceStart / hopSeconds).rounded(.down))
         let firstSeconds = Double(firstHop) * hopSeconds
-        if let cached = curveCache[note.id], cached.sourceStart == note.sourceStart, cached.sourceEnd == note.sourceEnd {
+        if let cached = curveCache[note.id], cached.sourceStart == note.sourceStart, cached.sourceEnd == note.sourceEnd,
+           cached.octaveOffset == note.octaveOffset {
             return (firstSeconds, hopSeconds, cached.values)
         }
         let count = max(0, Int64((note.sourceEnd / hopSeconds).rounded(.up)) - firstHop)
         var values = [Float](repeating: 0, count: Int(count))
         audioUnit.kernel.copyCurve(firstHop, &values, count)
+        if note.octaveOffset != 0 {
+            values = values.map { $0 > 0 ? $0 + Float(note.octaveOffset) : 0 }
+        }
         if !openNotes.values.contains(note.id) {
-            curveCache[note.id] = CachedCurve(sourceStart: note.sourceStart, sourceEnd: note.sourceEnd, values: values)
+            curveCache[note.id] = CachedCurve(sourceStart: note.sourceStart, sourceEnd: note.sourceEnd,
+                                                octaveOffset: note.octaveOffset, values: values)
         }
         return (firstSeconds, hopSeconds, values)
     }
@@ -1220,6 +1376,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             self.notes = session.notes
             self.clearHistory()
             self.forgetCapture()
+            self.hasUncheckedNotes = session.notes.contains { $0.otherOctave == nil }
             self.deletedRegions = session.deletedRegions ?? []
             self.takeCorrection = session.takeCorrection ?? session.notes.sharedCorrection ?? .asSung
             self.takeGainDb = session.takeGainDb ?? session.notes.sharedGainDb ?? 0

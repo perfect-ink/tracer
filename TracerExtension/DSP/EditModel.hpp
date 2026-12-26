@@ -23,6 +23,9 @@ struct TracerNoteData {
     double pitch = 60.0;
     // Average sung pitch over the note, as traced.
     double center = 60.0;
+    // Added to the traced pitch curve inside the note, in semitones: 12 or
+    // -12 where the trace heard the wrong octave. `center` includes it.
+    float octaveOffset = 0.0f;
     // 0...1: how far the note's average tuning is pulled onto `pitch`.
     float centerAmount = 0.0f;
     // 0...1: how far the slow wander around the average is flattened.
@@ -266,6 +269,9 @@ struct TraceEvent {
     double time = 0.0;     // timeline seconds
     double value = 0.0;    // NoteStart: detected MIDI note; NoteEnd: average pitch
     float velocity = 0.0f;
+    // NoteStart, from OfflineTracer: the octave this note might be in instead,
+    // 12 or -12 semitones away, or 0 when it's clear.
+    float otherOctave = 0.0f;
 };
 
 template <typename T, int Capacity>

@@ -32,6 +32,12 @@ struct TracedNote: Identifiable, Codable, Equatable {
     var drawnCurve: [Float]?
     /// Whether splitting or merging chose where this note starts or ends.
     var isHandCut = false
+    /// Semitones added to the traced pitch curve inside the note: 12 or -12
+    /// once a note heard in the wrong octave is put right. `center` includes it.
+    var octaveOffset: Double = 0
+    /// The octave this note might be in instead, 12 or -12 semitones away, or
+    /// 0 when it's clear or has been settled. Nil until it's been checked.
+    var otherOctave: Double?
 
     /// Mirrors kUndrawn in EditModel.hpp.
     static let undrawn: Float = -1000
@@ -67,10 +73,13 @@ struct TracedNote: Identifiable, Codable, Equatable {
         velocity = try container.decodeIfPresent(Double.self, forKey: .velocity) ?? 100
         drawnCurve = try container.decodeIfPresent([Float].self, forKey: .drawnCurve)
         isHandCut = try container.decodeIfPresent(Bool.self, forKey: .isHandCut) ?? false
+        octaveOffset = try container.decodeIfPresent(Double.self, forKey: .octaveOffset) ?? 0
+        otherOctave = try container.decodeIfPresent(Double.self, forKey: .otherOctave)
     }
 
     /// A traced note that hasn't been edited.
-    init(sourceStart: Double, sourceEnd: Double, center: Double, velocity: Double = 100) {
+    init(sourceStart: Double, sourceEnd: Double, center: Double, velocity: Double = 100,
+         otherOctave: Double? = nil) {
         self.sourceStart = sourceStart
         self.sourceEnd = sourceEnd
         self.start = sourceStart
@@ -78,6 +87,22 @@ struct TracedNote: Identifiable, Codable, Equatable {
         self.center = center
         self.pitch = center.rounded()
         self.velocity = velocity
+        self.otherOctave = otherOctave
+    }
+
+    /// Whether it might have been heard in the wrong octave.
+    var isDoubtful: Bool { (otherOctave ?? 0) != 0 }
+
+    /// Puts right the octave it was heard in. The sound stays as it is: what
+    /// was sung moves, and where the note plays moves with it.
+    func heardOctave(movedBy semitones: Double) -> TracedNote {
+        guard (0...127).contains(center + semitones), (0...127).contains(pitch + semitones) else { return self }
+        var note = self
+        note.center += semitones
+        note.pitch += semitones
+        note.octaveOffset += semitones
+        note.otherOctave = 0
+        return note
     }
 
     /// Moves the note in time and pitch, keeping its length.
@@ -217,12 +242,16 @@ struct TracedNote: Identifiable, Codable, Equatable {
 
     /// Joins this note with a later one into a single note at this note's pitch.
     func merged(with later: TracedNote) -> TracedNote {
-        var note = self
+        // One note has one octave: the longer one's, if they were put right differently.
+        let octave = length >= later.length ? octaveOffset : later.octaveOffset
+        var note = heardOctave(movedBy: octave - octaveOffset)
+        note.otherOctave = length >= later.length ? otherOctave : later.otherOctave
+        let later = later.heardOctave(movedBy: octave - later.octaveOffset)
         note.end = max(end, later.end)
         note.sourceEnd = max(sourceEnd, later.sourceEnd)
         note.isHandCut = true
         let total = max(length + later.length, .ulpOfOne)
-        note.center = (center * length + later.center * later.length) / total
+        note.center = (note.center * length + later.center * later.length) / total
         // The drawings were spread over the old lengths; start the merged note fresh.
         note.drawnCurve = nil
         return note
@@ -237,6 +266,7 @@ struct TracedNote: Identifiable, Codable, Equatable {
         data.end = end
         data.pitch = pitch
         data.center = center
+        data.octaveOffset = Float(octaveOffset)
         data.centerAmount = Float(centerAmount)
         data.driftAmount = Float(driftAmount)
         data.vibratoAmount = Float(vibratoAmount)

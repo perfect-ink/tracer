@@ -1,6 +1,7 @@
 import Foundation
 
-/// Tests for finding notes again around edits, and for what undo keeps.
+/// Tests for finding notes again around edits, what undo keeps, notes heard in
+/// the wrong octave, and learning a singer's range.
 @main
 struct EditStateTests {
     static var failures = 0
@@ -34,7 +35,12 @@ struct EditStateTests {
         testNoteAroundAHoleIsTwoNotes()
         testPitchNearATake()
         testTransposing()
-        print(failures == 0 ? "Undo history tests passed" : "\(failures) undo history tests failed")
+        testHeardOctave()
+        testCheckingSavedNotes()
+        testLaterPassesSettleOctaves()
+        testSameRecording()
+        testVoiceRange()
+        print(failures == 0 ? "Note tests passed" : "\(failures) note tests failed")
         exit(failures == 0 ? 0 : 1)
     }
 
@@ -72,6 +78,83 @@ struct EditStateTests {
         past.file(now.notes, from: now)
         check(past.notes.map(\.sourceStart) == [3], "captured notes aren't filed where they're deleted")
         check(past.notes.first?.gainDb == 0, "filed notes get that state's settings")
+    }
+
+    static func doubtful(_ start: Double, _ end: Double, _ pitch: Double, _ other: Double) -> TracedNote {
+        TracedNote(sourceStart: start, sourceEnd: end, center: pitch, otherOctave: other)
+    }
+
+    static func testHeardOctave() {
+        let raised = doubtful(1, 2, 70.3, -12).moved(by: 0, semitones: 2)
+        let fixed = raised.heardOctave(movedBy: -12)
+        check(abs(fixed.center - 58.3) < 1e-9 && fixed.pitch == 60 && fixed.octaveOffset == -12, "the note moves with what was sung")
+        check(fixed.pitch - fixed.center.rounded() == raised.pitch - raised.center.rounded(), "so its sound is shifted as before")
+        check(!fixed.isDoubtful, "and it isn't doubtful any more")
+        let lowest = traced(1, 2, 3)
+        check(lowest.heardOctave(movedBy: -12) == lowest, "a note can't go below the lowest one")
+        let put = doubtful(1, 2, 70, -12).heardOctave(movedBy: -12)
+        check(!put.isWhereTraced, "putting an octave right is an edit")
+        check(found(state([put]), [traced(1, 2, 70)]).notes == [put], "so finding notes again keeps it")
+        let saved = try? JSONDecoder().decode(TracedNote.self, from: JSONEncoder().encode(put))
+        check(saved == put, "it's saved")
+        let halves = put.split(at: 1.5)
+        check(halves?.0.octaveOffset == -12 && halves?.1.octaveOffset == -12, "both halves of a split keep it")
+        let joined = traced(0, 0.5, 58).merged(with: put)
+        check(joined.octaveOffset == -12 && joined.pitch == 46, "a merged note takes the longer one's octave")
+        check(abs(joined.center - (46 * 0.5 + 58) / 1.5) < 1e-9, "for both parts")
+    }
+
+    static func testCheckingSavedNotes() {
+        let notes = [traced(1, 2, 70), traced(3, 4, 60), traced(5, 6, 62), traced(7, 8, 64)]
+        let again = [doubtful(1, 2, 58.1, 0), doubtful(3, 4, 60, 12), doubtful(5.1, 6, 62, 0)]
+        let checked = notes.checkingOctaves(against: again)
+        check(checked.map(\.otherOctave) == [-12, 12, 0, 0], "saved notes are marked where the trace now differs or isn't sure")
+        check(checked.map(\.center) == notes.map(\.center), "and stay where they are")
+        check([doubtful(1, 2, 70, 0)].checkingOctaves(against: again).map(\.otherOctave) == [0], "settled ones stay settled")
+    }
+
+    static func testLaterPassesSettleOctaves() {
+        let note = doubtful(1, 2, 70, -12)
+        var votes = OctaveVotes()
+        func count(_ pass: [TracedNote], isNew: Bool = true) -> OctaveVotes.Verdict? {
+            votes.count(pass, for: [note], isNew: { _ in isNew })[note.id]
+        }
+        check(count([doubtful(1.05, 2.05, 58, 0)]) == .otherOctave, "a clear pass in the other octave settles it")
+        check(count([doubtful(1.05, 1.95, 70.4, 0)]) == .right, "a clear pass in the same octave settles it")
+        check(count([doubtful(1, 2, 58, 12)]) == nil, "an unclear pass isn't enough")
+        check(count([doubtful(1, 2, 70, -12)]) == nil, "one each way cancels out")
+        check(count([doubtful(1, 2, 58, 12)]) == nil && count([doubtful(1, 2, 58, 12)]) == .otherOctave, "two unclear ones agreeing are")
+        check(count([doubtful(1, 2, 58, 0)], isNew: false) == nil, "the same recording played again says nothing")
+        check(count([doubtful(1, 2, 65, 0)]) == nil && count([doubtful(1.7, 3, 58, 0)]) == nil, "nor does another tune or time")
+        let fixed = [note, traced(3, 4, 60)].settlingOctaves([note.id: .otherOctave])
+        check(fixed[0].center == 58 && fixed[1].center == 60, "only the settled note moves")
+        let moved = note.moved(by: 0.2, semitones: 0)
+        check([moved].settlingOctaves([note.id: .otherOctave]) == [moved], "an edited note is left alone")
+    }
+
+    static func testSameRecording() {
+        let sung = (0..<4000).map { Float(sin(Double($0) * 0.05) + 0.3 * sin(Double($0) * 0.31)) }
+        check(OctaveVotes.isSameRecording(sung, sung.map { $0 * 1.02 }), "the same audio is the same recording")
+        check(OctaveVotes.isSameRecording(sung, Array(sung.dropFirst(2))), "also a sample or two apart")
+        check(!OctaveVotes.isSameRecording(sung, Array(sung.dropFirst(40))), "singing it again isn't")
+    }
+
+    static func testVoiceRange() {
+        let song = (0..<20).map { traced(Double($0), Double($0) + 0.5, 50 + Double($0 % 13)) }
+        check(VoiceRange.learned(from: song) == VoiceRange(lowest: 47, highest: 65), "a range is learned from the notes, with some room")
+        let strays = song + [traced(30, 30.1, 90), doubtful(31, 33, 38, 12)]
+        check(VoiceRange.learned(from: strays) == VoiceRange(lowest: 47, highest: 65), "strays and doubtful notes don't stretch it")
+        check(VoiceRange.learned(from: Array(song.prefix(5))) == nil, "a few notes aren't enough")
+        check(VoiceRange(lowest: 48, highest: 72).name == "Tenor" && VoiceRange(lowest: 47, highest: 65).name == "B2 – F4"
+              && VoiceRange.any.name == "Any", "ranges have names")
+
+        var listener = VoiceRangeListener()
+        for _ in 0..<15 { listener.hear(45.2) }
+        check(listener.range == nil, "a moment isn't enough to learn from")
+        for step in 0..<40 { listener.hear(step % 2 == 0 ? 90 : 45) }  // leaps, not a held note
+        listener.hear(nil)
+        for _ in 0..<40 { listener.hear(66.9) }
+        check(listener.range == VoiceRange(lowest: 43, highest: 69), "it goes by the notes that are held")
     }
 
     static func testPitchNearATake() {

@@ -11,6 +11,7 @@
 #include "NoteStateMachine.hpp"
 #include "NoteTracer.hpp"
 #include "OfflineTracer.hpp"
+#include "PassAudio.hpp"
 #include "PsolaRenderer.hpp"
 #include "Biquad.hpp"
 #include "HopAnalysis.hpp"
@@ -1428,6 +1429,119 @@ void testTakeContinuity() {
     std::printf("ok   take continuity tolerates host rounding\n");
 }
 
+// A note whose octave was heard wrong keeps its sound once that's put right.
+void testOctaveOffset() {
+    auto audio = std::make_unique<TimelineAudio>();
+    recordTone(*audio, 57.0, 1.5);
+    std::vector<float> curve((size_t)(1.5 * kRate) / TimelineAudio::kHopSize, 69.0f);
+    audio->loadCurve(0, curve.data(), (int64_t)curve.size());  // traced an octave high
+    PsolaRenderer renderer;
+    renderer.prepare(kRate, 512);
+    auto edits = singleNote(0.1, 1.4, 0.1, 1.4, 57.0, 57.0, 1.5);
+    edits->notes[0].octaveOffset = -12.0f;
+    std::vector<float> same = renderSpan(renderer, *audio, *edits, 1.5);
+    check(near(detectHz(same, 0.6), 220.0, 2.0), "moving a note to its real octave doesn't change its sound");
+    check(near(rms(same, 0.4, 0.9), 0.32, 0.08), "or its level");
+
+    renderer.reset();
+    edits->notes[0].pitch = 59.0;
+    edits->notes[0].driftAmount = 1.0f;
+    std::vector<float> up = renderSpan(renderer, *audio, *edits, 1.5);
+    check(near(detectHz(up, 0.6), midiToHz(59.0), 3.0), "and edits move it from there");
+}
+
+// `seconds` of a tone, `odd` being the level of its odd harmonics: near 0 it
+// sounds an octave up.
+std::vector<float> hollowTone(double pitch, double odd, double seconds) {
+    std::vector<float> samples((size_t)(seconds * kRate));
+    for (size_t i = 0; i < samples.size(); ++i) {
+        const double phase = 2.0 * M_PI * midiToHz(pitch) * (double)i / kRate;
+        for (int h = 1; h <= 8; ++h) {
+            samples[i] += (float)(0.2 * (h % 2 ? odd : 1.0) / h * std::sin(h * phase));
+        }
+    }
+    return samples;
+}
+
+void testVoiceRange() {
+    const auto heardOf = [](const std::vector<float>& input, tracing::VoiceRange voice, std::vector<float>* played = nullptr) {
+        LiveCorrector corrector;
+        corrector.prepare(kRate, 64, false);
+        LiveCorrector::Settings settings;
+        settings.gateDb = -60.0;
+        settings.voice = voice;
+        corrector.setSettings(settings);
+        std::vector<float> output(input.size(), 0.0f);
+        for (size_t at = 0; at + 64 <= input.size(); at += 64) {
+            corrector.process(&input[at], &output[at], 64, false);
+        }
+        if (played) *played = output;
+        return corrector.detectedPitch();
+    };
+    // What the parameters give with the widest range, C1 to C7.
+    const tracing::VoiceRange any = {23.5, 96.5};
+    const std::vector<float> hollow = hollowTone(50.0, 0.04, 0.6);
+    check(near(heardOf(hollow, any), 62.0, 0.5), "a hollow note is heard an octave high in Live");
+    check(near(heardOf(hollow, {39.5, 57.5}), 50.0, 0.5), "unless the singer's range says it can't be");
+    const std::vector<float> plain = hollowTone(67.0, 1.0, 0.6);
+    check(near(heardOf(plain, {39.5, 57.5}), 67.0, 0.5), "a clear note outside the range is still followed");
+    check(near(heardOf(hollowTone(45.0, 1.0, 0.6), {47.5, 72.5}), 45.0, 0.5), "below it too");
+    std::vector<float> asBefore, withAny;
+    heardOf(hollow, {}, &asBefore);
+    heardOf(hollow, any, &withAny);
+    check(asBefore == withAny, "any voice changes nothing");
+}
+
+// Marks on notes that might be an octave off.
+void testDoubtfulNotes() {
+    const auto marks = [](const std::vector<float>& samples) {
+        OfflineTracer tracer;
+        tracer.trace(samples.data(), (int64_t)samples.size(), kRate, 0, TraceOptions{});
+        std::vector<std::pair<long, int>> found;
+        for (int32_t i = 0; i < tracer.eventCount(); ++i) {
+            const TraceEvent event = tracer.eventAt(i);
+            if (event.kind == TraceEvent::NoteStart) {
+                found.emplace_back(std::lround(event.value), (int)event.otherOctave);
+            }
+        }
+        return found;
+    };
+    for (const synthvocal::Phrase& phrase : synthvocal::phrases()) {
+        const auto found = marks(synthvocal::render(phrase, kRate));
+        check(std::none_of(found.begin(), found.end(), [](const auto& note) { return note.second != 0; }),
+              "clear notes aren't marked");
+    }
+    // Next to nothing at the real pitch: heard an octave high, and marked so.
+    check(marks(hollowTone(60.0, 0.02, 0.6)) == std::vector<std::pair<long, int>>{{72, -12}},
+          "a note heard in the wrong octave is marked with the other one");
+}
+
+void testPassAudio() {
+    PassAudio pass;
+    std::vector<float> block(1000), got(1000);
+    bool same = true;
+    float next = 0.0f, expected = 0.0f;
+    PassAudioBlock read;
+    for (int round = 0; round < 400; ++round) {  // several times round the buffer
+        for (float& sample : block) sample = next++;
+        pass.write(round * 1000, block.data(), 1000);
+        same = same && pass.next(read) && read.start == round * 1000 && read.count == 1000;
+        pass.read(got.data(), read.count);
+        for (float sample : got) same = same && sample == expected++;
+    }
+    check(same, "a pass's audio comes through in order");
+    check(!pass.next(read), "and only once");
+    for (int64_t at = 0; at < PassAudio::kCapacity + 5000; at += 1000) {
+        pass.write(at, block.data(), 1000);
+    }
+    int64_t total = 0;
+    while (pass.next(read)) {
+        pass.read(got.data(), read.count);
+        total += read.count;
+    }
+    check(total <= PassAudio::kCapacity && total > PassAudio::kCapacity - 1000, "what doesn't fit is left out whole");
+}
+
 int main() {
     testTimelineAudio();
     testEditModel();
@@ -1443,6 +1557,7 @@ int main() {
     testNoteDetectionInput();
     testRendererPitchShift();
     testRendererCorrection();
+    testOctaveOffset();
     testCorrectedTuning();
     testRendererSmoothness();
     testLowLatencySmoothness();
@@ -1451,6 +1566,9 @@ int main() {
     testSlidesArentNotes();
     testFastRuns();
     testSettledOctaves();
+    testDoubtfulNotes();
+    testVoiceRange();
+    testPassAudio();
     testRendererTimeStretch();
     testRendererPassThrough();
     testRendererVibratoAndTransition();

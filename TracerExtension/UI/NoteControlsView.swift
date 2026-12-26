@@ -26,7 +26,7 @@ struct NoteControlsView: View {
                           : "Set the knobs beside it for the selected notes")
                 noteName
             }
-            .frame(width: 170, alignment: .leading)
+            .frame(width: 200, alignment: .leading)
             knob("Pitch Center", spec: Self.percent, value: shown.centerAmount) { $0.centerAmount = $1 }
             knob("Pitch Drift", spec: Self.percent, value: shown.driftAmount) { $0.driftAmount = $1 }
             knob("Vibrato", spec: Self.vibrato, value: shown.vibratoAmount) { $0.vibratoAmount = $1 }
@@ -55,10 +55,18 @@ struct NoteControlsView: View {
                     Button("Reset Drawn Pitch") { editor.resetDrawnPitch() }
                         .buttonStyle(.voltaLink)
                         .help("Put the selected notes back on their traced pitch")
-                } else if editor.selection.count == 1 {
-                    Text("Sung \(TracedNote.name(ofPitch: first.center))")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                } else if editor.selection.count == 1, let other = first.otherOctave, other != 0 {
+                    octaveChoice(of: first, other: other)
+                } else {
+                    if editor.selection.count == 1 {
+                        Text("Sung \(TracedNote.name(ofPitch: first.center))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    octaveButton("chevron.up", semitones: 12,
+                                 help: "It was sung an octave higher than Tracer heard. The sound stays the same")
+                    octaveButton("chevron.down", semitones: -12,
+                                 help: "It was sung an octave lower than Tracer heard. The sound stays the same")
                 }
             } else {
                 Text("All notes")
@@ -66,6 +74,34 @@ struct NoteControlsView: View {
             }
         }
         .lineLimit(1)
+    }
+
+    /// For a note that might be an octave off: which of the two it is.
+    private func octaveChoice(of note: TracedNote, other: Double) -> some View {
+        HStack(spacing: 4) {
+            Text("Sung")
+            Button(TracedNote.name(of: note.sungNote)) { editor.confirmHeardOctave() }
+                .buttonStyle(.voltaLink)
+                .help("Tracer heard it right: take the mark off")
+            Text("or")
+            Button("\(TracedNote.name(of: note.sungNote + Int(other)))?") { editor.moveHeardOctave(bySemitones: other) }
+                .buttonStyle(.voltaLink)
+                .help("It was sung in this octave. The sound stays the same")
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+    }
+
+    private func octaveButton(_ symbol: String, semitones: Double, help: String) -> some View {
+        Button { editor.moveHeardOctave(bySemitones: semitones) } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 9, weight: .semibold))
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.voltaHover)
+        .help(help)
+        .accessibilityLabel(help)
     }
 
     private func knob(_ label: String, spec: KnobSpec, value: Double,

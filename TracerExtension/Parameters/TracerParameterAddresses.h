@@ -49,5 +49,8 @@ typedef NS_ENUM(AUParameterAddress, TracerParameterAddress) {
     // How what the detector hears in Capture is cut into notes.
     noteSplit = 32,
     minimumNote = 33,
-    joinGaps = 34
+    joinGaps = 34,
+    // Live correction: the singer's range, to settle close calls between octaves.
+    voiceLowest = 35,
+    voiceHighest = 36
 };
