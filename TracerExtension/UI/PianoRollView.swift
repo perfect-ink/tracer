@@ -98,7 +98,7 @@ struct PianoRollView: View {
                 .background {
                     PlayheadFollower(transport: editor.transport, layout: layout,
                                      viewportWidth: viewport.size.width, scroll: scroll,
-                                     pageStart: $pageStart) { seconds in
+                                     loop: editor.hostLoop, pageStart: $pageStart) { seconds in
                         // While capturing, the fit below takes over once a note arrives.
                         // Nor does the view move under a drag on the ruler.
                         if capturedSpan == nil, !isScrubbing { follow(seconds: seconds) }
@@ -729,6 +729,7 @@ private struct KeyboardView: View {
             // Piano colours in light and dark mode alike, so it reads as a keyboard.
             let white = Color(white: colorScheme == .dark ? 0.78 : 0.99)
             let dimmed = Color(white: colorScheme == .dark ? 0.52 : 0.82)
+            let dimmedName = colorScheme == .dark ? 0.8 : 0.6  // both still easy to read
             let line = Color.black.opacity(0.25)
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(white))
             for pitch in PianoRollLayout.lowestPitch...PianoRollLayout.highestPitch {
@@ -752,7 +753,7 @@ private struct KeyboardView: View {
                 }
                 context.draw(Text(TracedNote.name(of: pitch))
                                 .font(.system(size: 9, weight: isC || isLit ? .bold : .regular))
-                                .foregroundStyle(Color.black.opacity(isDimmed ? 0.4 : 0.8)),
+                                .foregroundStyle(Color.black.opacity(isDimmed ? dimmedName : 0.8)),
                              at: CGPoint(x: size.width - 4, y: row.midY), anchor: .trailing)
             }
             // The corner beside the bar numbers, and the edge against the roll.
@@ -777,6 +778,7 @@ private struct PlayheadFollower: View {
     let layout: PianoRollLayout
     let viewportWidth: CGFloat
     let scroll: RollScroll
+    let loop: Range<Double>?
     /// The time at the left edge of the page being played; nil when stopped.
     @Binding var pageStart: Double?
     let follow: (Double) -> Void
@@ -784,7 +786,9 @@ private struct PlayheadFollower: View {
     private var shown: Double { Double(viewportWidth / layout.pointsPerSecond) }
 
     private func shows(_ time: Double, from start: Double) -> Bool {
-        time >= start && time < start + shown * 0.9
+        // A loop that fits needs no page turns, right up to its end.
+        if let loop, loop.contains(time), loop.lowerBound >= start, loop.upperBound <= start + shown { return true }
+        return time >= start && time < start + shown * 0.9
     }
 
     var body: some View {
