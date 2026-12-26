@@ -20,16 +20,9 @@ struct SnapToKeyView: View {
         self.done = done
     }
 
-    /// The notes to snap to: Auto uses the key it has settled on, or the
-    /// traced notes' key before it has.
+    /// The notes to snap to.
     private var mask: UInt16 {
-        let scaleIndex = Int(scale.value.rounded())
-        if scaleIndex == LiveScaleNames.autoIndex {
-            guard let found = editor.liveAutoKey ?? editor.detectedKey() else { return 0x0FFF }
-            return editor.scalePitchClasses(key: found.tonic,
-                                            scale: found.minor ? LiveScaleNames.minorIndex : LiveScaleNames.majorIndex)
-        }
-        return editor.scalePitchClasses(key: Int(key.value.rounded()), scale: scaleIndex)
+        editor.chosenPitchClasses(key: Int(key.value.rounded()), scale: Int(scale.value.rounded()))
     }
 
     var body: some View {

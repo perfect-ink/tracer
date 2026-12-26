@@ -1018,6 +1018,15 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         audioUnit?.kernel.scalePitchClasses(Int32(key), Int32(scale)) ?? 0x0FFF
     }
 
+    /// The pitch classes (bit 0 = C) the Key and Scale settings allow in Play.
+    /// Auto means the key it has settled on, or the traced notes' key before it has.
+    func chosenPitchClasses(key: Int, scale: Int) -> UInt16 {
+        guard scale == LiveScaleNames.autoIndex else { return scalePitchClasses(key: key, scale: scale) }
+        guard let found = liveAutoKey ?? detectedKey() else { return 0x0FFF }
+        return scalePitchClasses(key: found.tonic,
+                                 scale: found.minor ? LiveScaleNames.minorIndex : LiveScaleNames.majorIndex)
+    }
+
     var hostTempo: Double { audioUnit?.kernel.hostTempo() ?? 120 }
 
     private func updateHostMeter() {

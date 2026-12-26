@@ -69,7 +69,7 @@ struct TracerMainView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             VoltaDivider()
-            PianoRollView(editor: editor, pointsPerSecond: $pointsPerSecond, tool: tool)
+            PianoRollView(editor: editor, live: parameterTree.live, pointsPerSecond: $pointsPerSecond, tool: tool)
             VoltaDivider()
             bottomBar
                 .padding(.horizontal, 16)

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import VoltaNative
 
@@ -15,6 +16,8 @@ import VoltaNative
 /// piano keyboard down the left side stays put as the roll scrolls sideways.
 struct PianoRollView: View {
     @ObservedObject var editor: TracerEditor
+    /// The parameter group with the key and scale.
+    let live: ObservableAUParameterGroup
     @Binding var pointsPerSecond: CGFloat
     let tool: PianoRollTool
 
@@ -74,7 +77,7 @@ struct PianoRollView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            KeyboardView(scroll: scroll, layout: layout, highlighted: Set(editor.selectedNotes.map { Int($0.pitch.rounded()) }))
+            ScaleKeyboard(live: live, editor: editor, scroll: scroll, layout: layout, isDragging: drag != nil)
                 .frame(width: KeyboardView.width)
             roll
         }
@@ -604,15 +607,64 @@ private final class RollScroll: ObservableObject {
     @Published var top: CGFloat = 0
 }
 
+/// The keyboard, kept up to date with the key and scale and the selection.
+private struct ScaleKeyboard: View {
+    @ObservedObject var key: ObservableAUParameter
+    @ObservedObject var scale: ObservableAUParameter
+    @ObservedObject var editor: TracerEditor
+    let scroll: RollScroll
+    let layout: PianoRollLayout
+    let isDragging: Bool
+    private let scaleNotes: [ObservableAUParameter]
+    @State private var allowed: UInt16 = 0x0FFF
+    /// Goes up when a Custom note is switched, to read the scale again.
+    @State private var customEdits = 0
+
+    @MainActor
+    init(live: ObservableAUParameterGroup, editor: TracerEditor, scroll: RollScroll, layout: PianoRollLayout,
+         isDragging: Bool) {
+        key = live.key
+        scale = live.scale
+        let notes: ObservableAUParameterGroup = live.scaleNotes
+        scaleNotes = (0..<12).map { notes.children[LiveScaleNames.noteIdentifier($0)] as! ObservableAUParameter }
+        self.editor = editor
+        self.scroll = scroll
+        self.layout = layout
+        self.isDragging = isDragging
+    }
+
+    /// Nil while notes are being dragged or captured: under Auto the key comes
+    /// from the notes, and the keys shouldn't flicker as they change.
+    private func current(edits _: Int) -> UInt16? {
+        guard !isDragging, editor.liveRegion == nil else { return nil }
+        return editor.chosenPitchClasses(key: Int(key.value.rounded()), scale: Int(scale.value.rounded()))
+    }
+
+    var body: some View {
+        KeyboardView(scroll: scroll, layout: layout, allowed: allowed,
+                     highlighted: Set(editor.selectedNotes.map { Int($0.pitch.rounded()) }))
+            .onChange(of: current(edits: customEdits), initial: true) { _, mask in
+                if let mask { allowed = mask }
+            }
+            .onReceive(Publishers.MergeMany(scaleNotes.map(\.objectWillChange))) { _ in
+                // objectWillChange fires before the value changes.
+                DispatchQueue.main.async { customEdits += 1 }
+            }
+    }
+}
+
 /*
  The piano keyboard down the left side. Each key lines up with its row in the
- roll and is named, and the selected notes' keys are lit. It moves up and down
- with the roll but not sideways.
+ roll and is named, the selected notes' keys are lit, and keys outside the
+ chosen key and scale are dimmed. It moves up and down with the roll but not
+ sideways.
  */
 private struct KeyboardView: View {
     static let width: CGFloat = 52
     @ObservedObject var scroll: RollScroll
     let layout: PianoRollLayout
+    /// The pitch classes in the key (bit 0 = C).
+    let allowed: UInt16
     let highlighted: Set<Int>
     @Environment(\.voltaAccent) private var accent
     @Environment(\.voltaPalette) private var palette
@@ -622,26 +674,31 @@ private struct KeyboardView: View {
         Canvas { context, size in
             // Piano colours in light and dark mode alike, so it reads as a keyboard.
             let white = Color(white: colorScheme == .dark ? 0.78 : 0.99)
+            let dimmed = Color(white: colorScheme == .dark ? 0.52 : 0.82)
             let line = Color.black.opacity(0.25)
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(white))
             for pitch in PianoRollLayout.lowestPitch...PianoRollLayout.highestPitch {
                 let row = CGRect(x: 0, y: layout.y(Double(pitch)) + BarRuler.height - scroll.top,
                                  width: size.width, height: PianoRollLayout.rowHeight)
                 guard row.maxY > BarRuler.height, row.minY < size.height else { continue }
-                if highlighted.contains(pitch) {
+                let isLit = highlighted.contains(pitch)
+                let isDimmed = !isLit && allowed & (1 << (pitch % 12)) == 0
+                if isLit {
                     context.fill(Path(row), with: .color(accent.opacity(0.45)))
+                } else if isDimmed {
+                    context.fill(Path(row), with: .color(dimmed))
                 }
                 let isC = pitch % 12 == 0
                 if PianoRollLayout.isBlackKey(pitch) {
                     context.fill(Path(CGRect(x: 0, y: row.minY + 1, width: size.width * 0.5, height: row.height - 2)),
-                                 with: .color(Color(white: 0.13)))
+                                 with: .color(Color(white: 0.13).opacity(isDimmed ? 0.35 : 1)))
                 } else if isC || pitch % 12 == 5 {
                     // C and F have a white key right below them.
                     context.fill(Path(CGRect(x: 0, y: row.maxY - 0.5, width: size.width, height: 0.5)), with: .color(line))
                 }
                 context.draw(Text(TracedNote.name(of: pitch))
-                                .font(.system(size: 9, weight: isC || highlighted.contains(pitch) ? .bold : .regular))
-                                .foregroundStyle(Color.black.opacity(0.8)),
+                                .font(.system(size: 9, weight: isC || isLit ? .bold : .regular))
+                                .foregroundStyle(Color.black.opacity(isDimmed ? 0.4 : 0.8)),
                              at: CGPoint(x: size.width - 4, y: row.midY), anchor: .trailing)
             }
             // The corner beside the bar numbers, and the edge against the roll.
