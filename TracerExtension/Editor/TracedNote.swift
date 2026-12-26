@@ -432,6 +432,16 @@ extension Array where Element == TracedNote {
         }
     }
 
+    /// The notes with the `ids` ones moved in pitch together. Nil if there are
+    /// none, or one would go past the end of `range` it's moving towards:
+    /// stopping only that one would change the intervals between them.
+    func transposing(_ ids: Set<UUID>, bySemitones semitones: Double, within range: ClosedRange<Double>) -> [TracedNote]? {
+        let moving = filter { ids.contains($0.id) }.map { $0.pitch + semitones }
+        guard let low = moving.min(), let high = moving.max(),
+              semitones > 0 ? high <= range.upperBound : low >= range.lowerBound else { return nil }
+        return map { ids.contains($0.id) ? $0.moved(by: 0, semitones: semitones) : $0 }
+    }
+
     /// The pitch range the notes cover, padded, for framing the piano roll.
     var pitchRange: ClosedRange<Int> {
         guard let low = map(\.pitch).min(), let high = map(\.pitch).max() else { return 48...72 }

@@ -12,6 +12,8 @@ import VoltaNative
 /// - Drag a note's left or right edge to stretch it.
 /// - Press to select, Shift-click to add to the selection, drag on empty
 ///   space to select with a box. Double-click a note to split it there.
+/// - The up and down arrow keys move the selected notes a semitone, or an
+///   octave with Shift.
 /// - Delete removes the selected notes; Command-A selects all.
 ///
 /// Each note shows its name and the sung pitch curve as it will play back. A
@@ -95,6 +97,15 @@ struct PianoRollView: View {
     private var roll: some View {
         GeometryReader { viewport in
             scrollView
+                .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+                    guard !editor.selection.isEmpty else { return .ignored }
+                    // Not under a drag, which moves the notes from where it began.
+                    if press == nil {
+                        let step: Double = key.modifiers.contains(.shift) ? 12 : 1
+                        transposeSelected(by: key.key == .upArrow ? step : -step, viewportHeight: viewport.size.height)
+                    }
+                    return .handled
+                }
                 .background {
                     PlayheadFollower(transport: editor.transport, layout: layout,
                                      viewportWidth: viewport.size.width, scroll: scroll,
@@ -194,6 +205,26 @@ struct PianoRollView: View {
         scrollRequest += 1
         // Playback turns the next page from here.
         pageStart = editor.transport.isMoving ? layout.seconds(atX: x) : nil
+    }
+
+    /// Moves the selected notes, scrolling up or down just enough to keep them in view.
+    private func transposeSelected(by semitones: Double, viewportHeight: CGFloat) {
+        editor.transposeSelected(bySemitones: semitones,
+                                 within: Double(PianoRollLayout.lowestPitch)...Double(PianoRollLayout.highestPitch))
+        // While capturing, the fit decides what's in view.
+        let pitches = editor.selectedNotes.map(\.pitch)
+        guard capturedSpan == nil, let low = pitches.min(), let high = pitches.max() else { return }
+        let shown = viewportHeight - BarRuler.height
+        let room = PianoRollLayout.rowHeight
+        var top = scroll.top
+        if semitones > 0 {
+            top = min(top, layout.y(high) - room)
+        } else {
+            top = max(top, layout.y(low) + PianoRollLayout.rowHeight + room - shown)
+        }
+        guard top != scroll.top else { return }
+        followPoint = CGPoint(x: max(0.5, scroll.left), y: top + (viewportHeight / 2 - BarRuler.height))
+        scrollRequest += 1
     }
 
     /// Scrolls so `seconds` is at the left edge, centred on the latest notes' pitch.

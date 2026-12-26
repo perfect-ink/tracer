@@ -33,6 +33,7 @@ struct EditStateTests {
         testFilingCapturedNotes()
         testNoteAroundAHoleIsTwoNotes()
         testPitchNearATake()
+        testTransposing()
         print(failures == 0 ? "Undo history tests passed" : "\(failures) undo history tests failed")
         exit(failures == 0 ? 0 : 1)
     }
@@ -78,6 +79,18 @@ struct EditStateTests {
         let notes = [traced(1, 1.5, 90), traced(4, 5, 60), traced(7, 8, 62), traced(10.5, 11, 80), traced(13, 14, 64)]
         check(notes.pitchNear(take) == 62, "the pitch near a take leaves out its own notes and far ones")
         check(Array(notes.prefix(3)).pitchNear(take) == 0, "two notes aren't enough to go by")
+    }
+
+    static func testTransposing() {
+        let notes = [traced(1, 2, 60), traced(3, 4, 64), traced(5, 6, 67)]
+        let two = Set(notes.prefix(2).map(\.id))
+        let up = notes.transposing(two, bySemitones: 1, within: 24...96)
+        check(up?.map(\.pitch) == [61, 65, 67], "only the selected notes move")
+        check(up?.map(\.start) == notes.map(\.start), "they keep their time")
+        check(notes.transposing(two, bySemitones: 12, within: 24...75) == nil, "none move when one can't")
+        check(notes.transposing(two, bySemitones: -1, within: 24...62)?.map(\.pitch) == [59, 63, 67],
+              "notes past one end can come back")
+        check(notes.transposing([], bySemitones: 1, within: 24...96) == nil, "nothing selected, nothing moves")
     }
 
     static func testNoteAroundAHoleIsTwoNotes() {

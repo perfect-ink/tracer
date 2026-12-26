@@ -746,6 +746,14 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Moves the selected notes up or down together, keeping them in `range`.
+    /// Presses in quick succession, or a key held down, are one undo step.
+    func transposeSelected(bySemitones semitones: Double, within range: ClosedRange<Double>) {
+        guard let moved = notes.transposing(selection, bySemitones: semitones, within: range) else { return }
+        checkpoint(coalescing: "transpose \(selection.hashValue)")
+        notes = moved
+    }
+
     func deleteSelected() {
         guard !selection.isEmpty else { return }
         checkpoint()
