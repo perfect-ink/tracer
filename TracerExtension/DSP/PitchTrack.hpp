@@ -105,10 +105,11 @@ public:
     static constexpr double kNoHarmonicsDb = 0.0;     // between the line's harmonics, when the voice isn't an octave lower
     static constexpr double kClearHarmonicsDb = 6.0;  // and when it is
     static constexpr double kHarmonicsShare = 0.7;    // of kSureOctave that clear ones take off
+    static constexpr double kHarmonicsSeconds = 0.06;  // a shorter piece takes off less
     static constexpr double kFreeLeap = 7.0;        // semitones between pieces that cost nothing
     static constexpr double kFreeDistance = 8.0;    // and from the singing nearby
     static constexpr double kLeapCost = 2.0;        // per octave past that, less after a rest
-    static constexpr double kDistanceCost = 1.5;
+    static constexpr double kDistanceCost = 2.0;
     static constexpr double kJoinedPitch = 0.75;  // closer than this, in semitones, Join Gaps calls one pitch
     static constexpr double kNoisyCrossings = 0.3;  // zero crossings per sample at the analysis rate
     static constexpr double kClearlyPitched = 0.15; // a dip this deep is a voice, however bright the vowel
@@ -341,8 +342,8 @@ private:
         for (int round = 0; round < 2; ++round) {
             for (Piece& piece : pieces) {
                 piece.pitch = median({mPitch.begin() + (long)piece.first, mPitch.begin() + (long)piece.last + 1});
-                piece.cost = octaveCosts(hops, piece.first, piece.last, [&] {
-                    return missedHarmonicsDb(audio, piece.first, piece.last, hopSamples, rate);
+                piece.cost = octaveCosts(hops, piece.first, piece.last, [&](double higher) {
+                    return missedHarmonicsDb(audio, piece.first, piece.last, higher, hopSamples, rate);
                 });
                 const double around = pitchAround(piece.first, piece.last, nearbyPitch);
                 for (int k = 0; around > 0.0 && k < 3; ++k) {
@@ -385,8 +386,8 @@ private:
     }
 
     // What the sound says about slots `first` to `last`: the cost of moving them
-    // an octave down, of leaving them, and of moving them up. `missedDb()` is
-    // how clearly the harmonics of a voice an octave lower show.
+    // an octave down, of leaving them, and of moving them up. `missedDb(h)` is
+    // how clearly the harmonics show of a voice an octave below `h` semitones up.
     template <typename MissedDb>
     std::array<double, 3> octaveCosts(const std::vector<Hop>& hops, size_t first, size_t last, MissedDb missedDb) const {
         const double unheard = 0.8;
@@ -414,15 +415,18 @@ private:
         downIsBetter = std::clamp(downIsBetter, 0.0, kMostDoubt);
         hereIsBetter = std::clamp(hereIsBetter, 0.0, kMostDoubt);
         std::array<double, 3> cost{never, 0.0, never};
+        // A raspy voice has these harmonics too, so they make the lower octave
+        // cheaper without ever making it free. A breath can look like them for a moment.
+        const auto lowerShows = [&](double higher) {
+            const double shown = (missedDb(higher) - kNoHarmonicsDb) / (kClearHarmonicsDb - kNoHarmonicsDb);
+            return kHarmonicsShare * std::min(1.0, count * mHopSeconds / kHarmonicsSeconds) * std::clamp(shown, 0.0, 1.0);
+        };
         if (heardDown > 0.5) {
-            // A raspy voice has these harmonics too, so they make moving down
-            // cheaper without ever making it free.
-            const double shown = std::clamp((missedDb() - kNoHarmonicsDb) / (kClearHarmonicsDb - kNoHarmonicsDb), 0.0, 1.0);
-            cost[0] = kSureOctave * std::max(0.0, 1.0 - std::max(downIsBetter, kHarmonicsShare * shown));
+            cost[0] = kSureOctave * std::max(0.0, 1.0 - std::max(downIsBetter, lowerShows(0.0)));
             cost[1] += kDoubtfulOctave * downIsBetter;
         }
         if (heardUp > 0.5) {
-            cost[1] += kSureOctave * std::max(0.0, 1.0 - hereIsBetter);
+            cost[1] += kSureOctave * std::max(0.0, 1.0 - std::max(hereIsBetter, lowerShows(12.0)));
             cost[2] = kDoubtfulOctave * hereIsBetter + kSureOctave * std::max(0.0, upDip - kHighestDip);
         }
         return cost;
@@ -431,14 +435,15 @@ private:
     /*
      A note an octave lower than the line has harmonics half way between the
      line's own. How far they stand above the gaps on either side of them, in
-     decibels, over slots `first` to `last`. 0 when the pitch is too low to
-     tell them apart.
+     decibels, over slots `first` to `last`, taking the line to be `higher`
+     semitones up. 0 when the pitch is too low to tell them apart.
      */
-    double missedHarmonicsDb(const std::vector<float>& audio, size_t first, size_t last, double hopSamples, double rate) const {
+    double missedHarmonicsDb(const std::vector<float>& audio, size_t first, size_t last, double higher, double hopSamples,
+                             double rate) const {
         double between = 0.0, gaps = 0.0;
         const auto step = (size_t)std::max<int64_t>(1, slotsFor(0.01));
         for (size_t s = first; s <= last; s += step) {
-            const double frequency = midiToFrequency(mPitch[s]);
+            const double frequency = midiToFrequency(mPitch[s] + higher);
             if (frequency / 4.0 < 2.0 * rate / kWindow) {
                 continue;
             }
