@@ -48,7 +48,7 @@ struct VoiceRangeControl: View {
         }
         .lineLimit(1)
         .fixedSize()
-        .help("Tells Live roughly how low and high the singer goes, so it hears fewer notes in the wrong octave. Notes outside the range are still followed")
+        .help("Tells Live roughly how low and high the singer goes, so it hears fewer notes in the wrong octave. A range that doesn't fit the voice makes it worse; Any is safe")
         .onReceive(timer) { _ in listen() }
         .onDisappear { if listening != nil { finish(with: nil) } }
     }
@@ -64,7 +64,7 @@ struct VoiceRangeControl: View {
                 .disabled(learned == nil)
             Button("Learn While I Sing") { startListening() }
         }
-        .frame(width: 110)
+        .frame(width: 110, alignment: .leading)
         if range == .any {
             if let learned {
                 Button("Learn from Your Notes") { set(learned) }
@@ -79,11 +79,11 @@ struct VoiceRangeControl: View {
             VoltaSelect("Lowest note", options: Self.noteOptions, selection: Binding(
                 get: { range.lowest }, set: { set(VoiceRange(lowest: $0, highest: max($0, range.highest))) }
             ))
-            .frame(width: 72)
+            .frame(width: 84)
             VoltaSelect("Highest note", options: Self.noteOptions, selection: Binding(
                 get: { range.highest }, set: { set(VoiceRange(lowest: min($0, range.lowest), highest: $0)) }
             ))
-            .frame(width: 72)
+            .frame(width: 84)
         }
     }
 

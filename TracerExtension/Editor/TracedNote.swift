@@ -104,8 +104,9 @@ struct TracedNote: Identifiable, Codable, Equatable {
         return note
     }
 
-    /// Puts right the octave it was heard in. The sound stays as it is: what
-    /// was sung moves, and where the note plays moves with it.
+    /// Puts right the octave it was heard in. It sounds at the same pitch: what
+    /// was sung moves, and where the note plays moves with it. Only the grains
+    /// change, now cut at the voice's real period, which is closer to the singing.
     func heardOctave(movedBy semitones: Double) -> TracedNote {
         guard (0...127).contains(center + semitones), (0...127).contains(pitch + semitones) else { return self }
         var note = self

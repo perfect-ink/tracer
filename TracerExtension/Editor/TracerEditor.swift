@@ -880,7 +880,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         notes = moved
     }
 
-    /// Puts right the octave the selected notes were heard in, without changing their sound.
+    /// Puts right the octave the selected notes were heard in. They sound at the same pitch.
     func moveHeardOctave(bySemitones semitones: Double) {
         guard !selection.isEmpty else { return }
         checkpoint()

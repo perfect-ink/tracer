@@ -64,9 +64,9 @@ struct NoteControlsView: View {
                             .foregroundStyle(.secondary)
                     }
                     octaveButton("chevron.up", semitones: 12,
-                                 help: "It was sung an octave higher than Tracer heard. The sound stays the same")
+                                 help: "It was sung an octave higher than Tracer heard. You hear it at the same pitch")
                     octaveButton("chevron.down", semitones: -12,
-                                 help: "It was sung an octave lower than Tracer heard. The sound stays the same")
+                                 help: "It was sung an octave lower than Tracer heard. You hear it at the same pitch")
                 }
             } else {
                 Text("All notes")
@@ -86,7 +86,7 @@ struct NoteControlsView: View {
             Text("or")
             Button("\(TracedNote.name(of: note.sungNote + Int(other)))?") { editor.moveHeardOctave(bySemitones: other) }
                 .buttonStyle(.voltaLink)
-                .help("It was sung in this octave. The sound stays the same")
+                .help("It was sung in this octave. You hear it at the same pitch")
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)

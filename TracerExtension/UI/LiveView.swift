@@ -26,7 +26,7 @@ struct LiveView: View {
                 Spacer()
             }
             // As tall as the editor's toolbar, so the Live switch stays put.
-            .frame(minHeight: 28)
+            .frame(height: 28)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             PitchReadoutView(parameterTree: rawParameterTree, noteSize: 120, frequencySize: 16)
