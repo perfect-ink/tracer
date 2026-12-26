@@ -127,8 +127,12 @@ struct TracerMainView: View {
                     SnapToKeyView(parameterTree: parameterTree, editor: editor) { snappingToKey = false }
                 }
             toolbarDivider
-            iconButton("minus.magnifyingglass", help: "Zoom out") { pointsPerSecond = max(20, pointsPerSecond / 1.5) }
-            iconButton("plus.magnifyingglass", help: "Zoom in") { pointsPerSecond = min(1200, pointsPerSecond * 1.5) }
+            iconButton("minus.magnifyingglass", help: "Zoom out (-)") {
+                pointsPerSecond = PianoRollLayout.zoomedOut(pointsPerSecond)
+            }
+            iconButton("plus.magnifyingglass", help: "Zoom in (=)") {
+                pointsPerSecond = PianoRollLayout.zoomedIn(pointsPerSecond)
+            }
             toolbarDivider
             // The spinner sits on the import button, so the toolbar doesn't shift while importing.
             iconButton("square.and.arrow.down", help: "Import Audio: trace the notes of a vocal that's already recorded") {

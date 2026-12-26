@@ -17,6 +17,10 @@ struct PianoRollLayout {
 
     var pointsPerSecond: CGFloat
 
+    /// The points per second one step of zoom in or out from `scale`.
+    static func zoomedIn(_ scale: CGFloat) -> CGFloat { min(1200, scale * 1.5) }
+    static func zoomedOut(_ scale: CGFloat) -> CGFloat { max(20, scale / 1.5) }
+
     static func isBlackKey(_ pitch: Int) -> Bool { [1, 3, 6, 8, 10].contains(pitch % 12) }
 
     static var rowCount: Int { highestPitch - lowestPitch + 1 }

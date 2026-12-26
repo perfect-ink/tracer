@@ -15,6 +15,7 @@ import VoltaNative
 /// - The up and down arrow keys move the selected notes a semitone, or an
 ///   octave with Shift.
 /// - Delete removes the selected notes; Command-A selects all.
+/// - The - and = keys zoom out and in.
 ///
 /// Each note shows its name and the sung pitch curve as it will play back. A
 /// piano keyboard down the left side stays put as the roll scrolls sideways.
@@ -289,6 +290,12 @@ struct PianoRollView: View {
         // A Mac's Delete key sends U+007F, which isn't SwiftUI's `.delete` (U+0008).
         .onKeyPress(keys: [.delete, .deleteForward, KeyEquivalent("\u{7F}")]) { _ in
             editor.deleteSelected()
+            return .handled
+        }
+        .onKeyPress(keys: ["-", "=", "+"]) { key in
+            guard key.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+            pointsPerSecond = key.key == "-" ? PianoRollLayout.zoomedOut(pointsPerSecond)
+                : PianoRollLayout.zoomedIn(pointsPerSecond)
             return .handled
         }
         .background {
