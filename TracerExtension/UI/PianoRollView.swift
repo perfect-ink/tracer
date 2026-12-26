@@ -42,6 +42,10 @@ struct PianoRollView: View {
     /// Where the roll last scrolled itself to, so it can follow the playhead
     /// and show notes as they arrive.
     @State private var followPoint: CGPoint?
+    /// Goes up to scroll to `followPoint` again when it hasn't changed.
+    @State private var scrollRequest = 0
+    /// Where the page being played starts, in seconds; nil when stopped.
+    @State private var pageStart: Double?
     @FocusState private var focused: Bool
     @AppStorage(QuantizeSettings.divisionKey) private var quantizeDivision = QuantizeSettings.defaultDivision
 
@@ -93,7 +97,8 @@ struct PianoRollView: View {
             scrollView
                 .background {
                     PlayheadFollower(transport: editor.transport, layout: layout,
-                                     viewportWidth: viewport.size.width) { seconds in
+                                     viewportWidth: viewport.size.width, scroll: scroll,
+                                     pageStart: $pageStart) { seconds in
                         // While capturing, the fit below takes over once a note arrives.
                         // Nor does the view move under a drag on the ruler.
                         if capturedSpan == nil, !isScrubbing { follow(seconds: seconds) }
@@ -101,6 +106,10 @@ struct PianoRollView: View {
                 }
                 .onChange(of: editor.liveRegion?.end) { _, _ in
                     fitCapture(viewport: viewport.size)
+                }
+                .onChange(of: pointsPerSecond) { old, _ in
+                    // While capturing, the fit above decides what's in view.
+                    if capturedSpan == nil { keepPlace(zoomingFrom: old, viewport: viewport.size) }
                 }
         }
         .onChange(of: editor.notes.isEmpty) { _, isEmpty in
@@ -166,6 +175,27 @@ struct PianoRollView: View {
         }
     }
 
+    /// After a zoom: centres the host's loop if any of it was in view.
+    /// Otherwise the playhead stays where it was, or comes to the middle if it
+    /// was out of view.
+    private func keepPlace(zoomingFrom oldScale: CGFloat, viewport: CGSize) {
+        let left = Double(scroll.left / oldScale)
+        let shown = Double(viewport.width / oldScale)
+        let time: Double
+        var place = 0.5  // across the view
+        if let loop = editor.hostLoop, loop.lowerBound < left + shown, loop.upperBound > left {
+            time = (loop.lowerBound + loop.upperBound) / 2
+        } else {
+            time = max(0, editor.transport.playhead)
+            if time >= left, time <= left + shown { place = (time - left) / shown }
+        }
+        let x = max(0.5, layout.x(time) - viewport.width * CGFloat(place))
+        followPoint = CGPoint(x: x, y: scroll.top + viewport.height / 2 - BarRuler.height)
+        scrollRequest += 1
+        // Playback turns the next page from here.
+        pageStart = editor.transport.isMoving ? layout.seconds(atX: x) : nil
+    }
+
     /// Scrolls so `seconds` is at the left edge, centred on the latest notes' pitch.
     private func follow(seconds: Double) {
         let recent = editor.notes.max(by: { $0.start < $1.start })?.pitch ?? 60
@@ -191,7 +221,10 @@ struct PianoRollView: View {
                 PlayheadView(transport: editor.transport, layout: layout)
             }
             .frame(width: contentSize.width, height: contentSize.height)
-            .background { RollScroller(point: followPoint.map { CGPoint(x: $0.x, y: $0.y + BarRuler.height) }, scroll: scroll) }
+            .background {
+                RollScroller(point: followPoint.map { CGPoint(x: $0.x, y: $0.y + BarRuler.height) },
+                             request: scrollRequest, scroll: scroll)
+            }
             .contentShape(Rectangle())
             .gesture(pressGesture)
             .onChange(of: isPressing) { _, pressing in
@@ -534,22 +567,28 @@ struct PianoRollView: View {
 
 /*
  Scrolls the roll so `point` is at the left edge, centred vertically, each
- time it changes. It moves the enclosing NSScrollView itself, because
+ time it or `request` changes. It moves the enclosing NSScrollView itself, because
  ScrollViewReader.scrollTo doesn't move a two-axis ScrollView sideways. It
  also reports how far the roll has scrolled, for the keyboard beside it.
  */
 private struct RollScroller: NSViewRepresentable {
     let point: CGPoint?
+    let request: Int
     let scroll: RollScroll
 
-    final class Coordinator { var scrolledTo: CGPoint? }
+    final class Coordinator {
+        var scrolledTo: CGPoint?
+        var request = 0
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> ScrollWatcher { ScrollWatcher(scroll: scroll) }
 
     func updateNSView(_ view: ScrollWatcher, context: Context) {
-        guard let point, context.coordinator.scrolledTo != point else { return }
-        context.coordinator.scrolledTo = point
+        let done = context.coordinator
+        guard let point, done.scrolledTo != point || done.request != request else { return }
+        done.scrolledTo = point
+        done.request = request
         // Once the roll has its new size, so the target isn't clamped to the old one.
         DispatchQueue.main.async { [weak view] in view?.show(point) }
     }
@@ -608,16 +647,18 @@ private struct RollScroller: NSViewRepresentable {
                 // Not now: SwiftUI may still be laying the roll out.
                 DispatchQueue.main.async { [weak self] in self?.scrollToHeld() }
             }
-            guard let top = enclosingScrollView?.contentView.bounds.minY, scroll.top != top else { return }
-            scroll.top = top
+            guard let shown = enclosingScrollView?.contentView.bounds else { return }
+            scroll.left = shown.minX
+            if scroll.top != shown.minY { scroll.top = shown.minY }
         }
     }
 }
 
-/// How far down the roll has scrolled. Kept apart from the roll so scrolling
-/// redraws only the keyboard.
+/// How far the roll has scrolled. Kept apart from the roll so scrolling down
+/// redraws only the keyboard, and scrolling sideways nothing.
 private final class RollScroll: ObservableObject {
     @Published var top: CGFloat = 0
+    var left: CGFloat = 0
 }
 
 /// The keyboard, kept up to date with the key and scale and the selection.
@@ -727,32 +768,41 @@ private struct KeyboardView: View {
 
 /*
  While the host transport runs, keeps the playhead in view by turning the
- page when it nears the right edge, as a DAW does. It watches the transport
- on its own, so the notes don't redraw on every playhead tick.
+ page when it nears the right edge or jumps back, as a DAW does. A view that
+ already shows the playhead stays put. It watches the transport on its own, so
+ the notes don't redraw on every playhead tick.
  */
 private struct PlayheadFollower: View {
     @ObservedObject var transport: TracerTransport
     let layout: PianoRollLayout
     let viewportWidth: CGFloat
+    let scroll: RollScroll
+    /// The time at the left edge of the page being played; nil when stopped.
+    @Binding var pageStart: Double?
     let follow: (Double) -> Void
-    @State private var page = -1
 
-    private var pageSeconds: Double {
-        max(1, Double(viewportWidth * 0.8 / layout.pointsPerSecond))
+    private var shown: Double { Double(viewportWidth / layout.pointsPerSecond) }
+
+    private func shows(_ time: Double, from start: Double) -> Bool {
+        time >= start && time < start + shown * 0.9
     }
 
     var body: some View {
         Color.clear
             .onChange(of: transport.playhead) { _, playhead in
                 guard transport.isMoving else { return }
-                let current = Int(max(0, playhead) / pageSeconds)
-                if current != page {
-                    page = current
-                    follow(max(0, Double(current) * pageSeconds - 0.1 * pageSeconds))
+                let time = max(0, playhead)
+                let start = pageStart ?? layout.seconds(atX: scroll.left)
+                if shows(time, from: start) {
+                    if pageStart == nil { pageStart = start }
+                } else {
+                    let turned = max(0, time - shown * 0.1)
+                    pageStart = turned
+                    follow(turned)
                 }
             }
             .onChange(of: transport.isMoving) { _, moving in
-                if !moving { page = -1 }
+                if !moving { pageStart = nil }
             }
     }
 }
