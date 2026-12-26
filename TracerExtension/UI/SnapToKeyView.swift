@@ -31,8 +31,8 @@ struct SnapToKeyView: View {
             close()
         } controls: {
             VStack(alignment: .leading, spacing: 8) {
-                KeyScaleControls(parameterTree: parameterTree, editor: editor)
-                ScaleNoteRow(parameterTree: parameterTree, editor: editor)
+                KeyScaleControls(parameterTree: parameterTree, editor: editor, usesNotesKey: true)
+                ScaleNoteRow(parameterTree: parameterTree, editor: editor, usesNotesKey: true)
             }
         }
     }

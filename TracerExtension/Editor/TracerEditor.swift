@@ -1035,11 +1035,17 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         audioUnit?.kernel.scalePitchClasses(Int32(key), Int32(scale)) ?? 0x0FFF
     }
 
+    /// The key Auto has settled on from the singing. Before it has, nil, or with
+    /// `orNotes` the traced notes' key, which Play and Snap to Key go by.
+    func autoKey(orNotes: Bool) -> (tonic: Int, minor: Bool)? {
+        liveAutoKey ?? (orNotes ? detectedKey() : nil)
+    }
+
     /// The pitch classes (bit 0 = C) the Key and Scale settings allow in Play.
     /// Auto means the key it has settled on, or the traced notes' key before it has.
     func chosenPitchClasses(key: Int, scale: Int) -> UInt16 {
         guard scale == LiveScaleNames.autoIndex else { return scalePitchClasses(key: key, scale: scale) }
-        guard let found = liveAutoKey ?? detectedKey() else { return 0x0FFF }
+        guard let found = autoKey(orNotes: true) else { return 0x0FFF }
         return scalePitchClasses(key: found.tonic,
                                  scale: found.minor ? LiveScaleNames.minorIndex : LiveScaleNames.majorIndex)
     }

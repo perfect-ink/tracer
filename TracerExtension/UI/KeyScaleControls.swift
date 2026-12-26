@@ -14,13 +14,16 @@ struct KeyScaleControls: View {
     @ObservedObject var scale: ObservableAUParameter
     var scaleNotes: ObservableAUParameterGroup
     @ObservedObject var editor: TracerEditor
+    /// Whether Auto goes by the traced notes until it has heard a key, as Snap to Key does.
+    private let usesNotesKey: Bool
 
     @MainActor
-    init(parameterTree: ObservableAUParameterGroup, editor: TracerEditor) {
+    init(parameterTree: ObservableAUParameterGroup, editor: TracerEditor, usesNotesKey: Bool = false) {
         key = parameterTree.live.key
         scale = parameterTree.live.scale
         scaleNotes = parameterTree.live.scaleNotes
         self.editor = editor
+        self.usesNotesKey = usesNotesKey
     }
 
     private var isAuto: Bool { Int(scale.value.rounded()) == LiveScaleNames.autoIndex }
@@ -35,7 +38,7 @@ struct KeyScaleControls: View {
             VoltaSelect("Scale", options: LiveScaleNames.scales.enumerated().map { VoltaOption($1, value: $0) },
                         selection: indexBinding(scale))
                 .frame(width: 160)
-            KeyNameText(scale: scale, scaleNotes: scaleNotes, editor: editor)
+            KeyNameText(scale: scale, scaleNotes: scaleNotes, editor: editor, usesNotesKey: usesNotesKey)
             if !editor.notes.isEmpty {
                 Button("Detect") { detectKey() }
                     .fixedSize()
@@ -61,18 +64,35 @@ private struct KeyNameText: View {
     @ObservedObject var scale: ObservableAUParameter
     var scaleNotes: ObservableAUParameterGroup
     @ObservedObject var editor: TracerEditor
+    let usesNotesKey: Bool
     @Environment(\.voltaPalette) private var palette
     /// The chosen Custom notes (bit 0 = C), kept current as they're clicked.
-    @State private var customMask: UInt16 = 0
+    @State private var customMask: UInt16
 
-    private var noteParams: [ObservableAUParameter] {
+    @MainActor
+    init(scale: ObservableAUParameter, scaleNotes: ObservableAUParameterGroup, editor: TracerEditor, usesNotesKey: Bool) {
+        self.scale = scale
+        self.scaleNotes = scaleNotes
+        self.editor = editor
+        self.usesNotesKey = usesNotesKey
+        // Read here, not in onAppear: with no name to show there's no view to appear.
+        _customMask = State(initialValue: Self.mask(of: scaleNotes))
+    }
+
+    @MainActor
+    private static func noteParams(of scaleNotes: ObservableAUParameterGroup) -> [ObservableAUParameter] {
         (0..<12).map { scaleNotes.children[LiveScaleNames.noteIdentifier($0)] as! ObservableAUParameter }
+    }
+
+    @MainActor
+    private static func mask(of scaleNotes: ObservableAUParameterGroup) -> UInt16 {
+        noteParams(of: scaleNotes).enumerated().reduce(0) { $1.element.value >= 0.5 ? $0 | 1 << $1.offset : $0 }
     }
 
     private var text: String? {
         let index = Int(scale.value.rounded())
         if index == LiveScaleNames.autoIndex {
-            return editor.liveAutoKey.map { "\(LiveScaleNames.notes[$0.tonic]) \($0.minor ? "minor" : "major")" }
+            return editor.autoKey(orNotes: usesNotesKey).map { "\(LiveScaleNames.notes[$0.tonic]) \($0.minor ? "minor" : "major")" }
                 ?? "Listening for the key"
         }
         if index == LiveScaleNames.customIndex {
@@ -92,19 +112,10 @@ private struct KeyNameText: View {
                     .help(text)
             }
         }
-        .onAppear { readMask() }
-        .onReceive(Publishers.MergeMany(noteParams.map { $0.objectWillChange })) { _ in
+        .onReceive(Publishers.MergeMany(Self.noteParams(of: scaleNotes).map { $0.objectWillChange })) { _ in
             // objectWillChange fires before the value changes.
-            DispatchQueue.main.async { readMask() }
+            DispatchQueue.main.async { customMask = Self.mask(of: scaleNotes) }
         }
-    }
-
-    private func readMask() {
-        var mask: UInt16 = 0
-        for (pitchClass, param) in noteParams.enumerated() where param.value >= 0.5 {
-            mask |= 1 << pitchClass
-        }
-        customMask = mask
     }
 }
 
@@ -115,13 +126,16 @@ struct ScaleNoteRow: View {
     @ObservedObject var scale: ObservableAUParameter
     var scaleNotes: ObservableAUParameterGroup
     @ObservedObject var editor: TracerEditor
+    /// As in KeyScaleControls.
+    private let usesNotesKey: Bool
 
     @MainActor
-    init(parameterTree: ObservableAUParameterGroup, editor: TracerEditor) {
+    init(parameterTree: ObservableAUParameterGroup, editor: TracerEditor, usesNotesKey: Bool = false) {
         key = parameterTree.live.key
         scale = parameterTree.live.scale
         scaleNotes = parameterTree.live.scaleNotes
         self.editor = editor
+        self.usesNotesKey = usesNotesKey
     }
 
     private var isCustom: Bool { Int(scale.value.rounded()) == LiveScaleNames.customIndex }
@@ -133,7 +147,7 @@ struct ScaleNoteRow: View {
             mask = nil
         } else if isAuto {
             // Light the settled key's notes, or all of them while listening.
-            mask = editor.liveAutoKey.map {
+            mask = editor.autoKey(orNotes: usesNotesKey).map {
                 editor.scalePitchClasses(key: $0.tonic, scale: $0.minor ? LiveScaleNames.minorIndex : LiveScaleNames.majorIndex)
             } ?? 0x0FFF
         } else {

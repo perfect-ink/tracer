@@ -294,10 +294,13 @@ struct PianoRollView: View {
         }
         .onKeyPress(keys: ["-", "=", "+"]) { key in
             guard key.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
-            pointsPerSecond = key.key == "-" ? PianoRollLayout.zoomedOut(pointsPerSecond)
-                : PianoRollLayout.zoomedIn(pointsPerSecond)
+            // While a key is held, SwiftUI keeps calling the closure from its first
+            // press, where `pointsPerSecond` never changes.
+            scroll.scale = key.key == "-" ? PianoRollLayout.zoomedOut(scroll.scale) : PianoRollLayout.zoomedIn(scroll.scale)
+            pointsPerSecond = scroll.scale
             return .handled
         }
+        .onChange(of: pointsPerSecond, initial: true) { _, scale in scroll.scale = scale }
         .background {
             // A shortcut rather than a key press, because a host's own Select All
             // menu item is offered Command-A before key presses are.
@@ -697,6 +700,8 @@ private struct RollScroller: NSViewRepresentable {
 private final class RollScroll: ObservableObject {
     @Published var top: CGFloat = 0
     var left: CGFloat = 0
+    /// The points per second last asked for.
+    var scale: CGFloat = 120
 }
 
 /// The keyboard, kept up to date with the key and scale and the selection.

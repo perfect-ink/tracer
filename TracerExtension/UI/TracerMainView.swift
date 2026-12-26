@@ -15,6 +15,8 @@ struct TracerMainView: View {
     @State private var confirmingClear = false
     /// The tool whose bar is in the bottom bar's place, if any.
     @State private var openBar: EditBar?
+    /// A knob in the bottom bar has the arrow keys.
+    @FocusState private var bottomBarFocused: Bool
     @State private var tool: PianoRollTool = .pointer
     @State private var toolbarIsWide = false
     @State private var choosingAudio = false
@@ -155,6 +157,11 @@ struct TracerMainView: View {
         .opacity(openBar == nil ? 1 : 0)
         .disabled(openBar != nil)
         .accessibilityHidden(openBar != nil)
+        .focused($bottomBarFocused)
+        // Disabling a knob doesn't take the arrow keys from it.
+        .onChange(of: openBar) { _, bar in
+            if bar != nil { bottomBarFocused = false }
+        }
         .overlay {
             switch openBar {
             case .quantize:
