@@ -6,7 +6,9 @@ import VoltaNative
 /// The traced notes on a piano roll, Melodyne style.
 ///
 /// - Drag a note to move it in time and pitch (snaps to semitones; hold
-///   Option for fine pitch). Dragging a selected note moves the whole selection.
+///   Option for fine pitch). A drag that starts up or down changes only the
+///   pitch; hold Shift to move in time as well. Dragging a selected note moves
+///   the whole selection.
 /// - Drag a note's left or right edge to stretch it.
 /// - Press to select, Shift-click to add to the selection, drag on empty
 ///   space to select with a box. Double-click a note to split it there.
@@ -55,6 +57,9 @@ struct PianoRollView: View {
     private struct DragState {
         let handle: PianoRollLayout.Handle
         let origin: [UUID: TracedNote]
+        /// The drag set off up or down, so the notes keep their time. Nil
+        /// until it has gone far enough to tell.
+        var keepsTime: Bool?
     }
 
     private var layout: PianoRollLayout { PianoRollLayout(pointsPerSecond: pointsPerSecond) }
@@ -345,9 +350,13 @@ struct PianoRollView: View {
     }
 
     private func continueDrag(_ value: DragGesture.Value) {
+        let (across, up) = (value.translation.width, value.translation.height)
+        if drag?.keepsTime == nil, hypot(across, up) >= 6 {
+            drag?.keepsTime = abs(up) >= abs(across)
+        }
         guard let drag else { return }
-        var seconds = Double(value.translation.width / pointsPerSecond)
-        let rows = Double(-value.translation.height / PianoRollLayout.rowHeight)
+        var seconds = Double(across / pointsPerSecond)
+        let rows = Double(-up / PianoRollLayout.rowHeight)
         let fine = NSEvent.modifierFlags.contains(.option)
         let semitones = fine ? rows : rows.rounded()
         // Command snaps the moved start, or the dragged edge, to the quantize grid.
@@ -364,6 +373,10 @@ struct PianoRollView: View {
                     seconds = editor.snapTime(edge + seconds, division: quantizeDivision) - edge
                 }
             }
+        }
+
+        if drag.handle == .body, drag.keepsTime ?? true, !NSEvent.modifierFlags.contains(.shift) {
+            seconds = 0
         }
 
         editor.notes = editor.notes.map { note in
