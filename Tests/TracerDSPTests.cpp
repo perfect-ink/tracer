@@ -465,23 +465,28 @@ void testLiveOctaves() {
 
 // One long note that starts low and drifts used to come out as two.
 void testDriftingNoteStaysWhole() {
-    const double seconds = 1.6;
-    std::vector<float> samples((size_t)(seconds * kRate), 0.0f);
-    double phase = 0.0;
-    for (size_t i = (size_t)(0.2 * kRate); i < (size_t)(1.4 * kRate); ++i) {
-        const double t = (double)i / kRate - 0.2;
-        const double pitch = 59.7 + 0.4 * (t / 1.2 - 0.5) - 0.8 * std::max(0.0, 1.0 - t / 0.05);
-        phase += 2.0 * M_PI * midiToHz(pitch) / kRate;
-        samples[i] = (float)(0.3 * std::sin(phase) + 0.2 * std::sin(2.0 * phase));
-    }
-    OfflineTracer tracer;
-    tracer.trace(samples.data(), (int64_t)samples.size(), kRate, 0, TraceOptions{});
-    std::vector<TraceEvent> events;
-    for (int32_t i = 0; i < tracer.eventCount(); ++i) {
-        events.push_back(tracer.eventAt(i));
-    }
-    const auto notes = synthvocal::notesIn(events);
-    check(notes.size() == 1 && std::lround(notes[0].pitch) == 60, "a long note that drifts is traced as one note");
+    const auto notesOf = [](auto pitchAt) {
+        std::vector<float> samples((size_t)(1.6 * kRate), 0.0f);
+        double phase = 0.0;
+        for (size_t i = (size_t)(0.2 * kRate); i < (size_t)(1.4 * kRate); ++i) {
+            phase += 2.0 * M_PI * midiToHz(pitchAt((double)i / kRate - 0.2)) / kRate;
+            samples[i] = (float)(0.3 * std::sin(phase) + 0.2 * std::sin(2.0 * phase));
+        }
+        OfflineTracer tracer;
+        tracer.trace(samples.data(), (int64_t)samples.size(), kRate, 0, TraceOptions{});
+        std::vector<TraceEvent> events;
+        for (int32_t i = 0; i < tracer.eventCount(); ++i) {
+            events.push_back(tracer.eventAt(i));
+        }
+        return synthvocal::notesIn(events);
+    };
+    const auto drifting = notesOf([](double t) { return 59.7 + 0.4 * (t / 1.2 - 0.5) - 0.8 * std::max(0.0, 1.0 - t / 0.05); });
+    check(drifting.size() == 1 && std::lround(drifting[0].pitch) == 60, "a long note that drifts is traced as one note");
+    // Rests, moves 0.8 semitones, and rests again: slowly in one, quickly in the other.
+    const auto sagging = notesOf([](double t) { return 60.2 - 0.8 * std::clamp((t - 0.4) / 0.3, 0.0, 1.0); });
+    check(sagging.size() == 1, "and so is one that settles a little lower");
+    const auto stepping = notesOf([](double t) { return 60.2 - 0.8 * std::clamp((t - 0.4) / 0.04, 0.0, 1.0); });
+    check(stepping.size() == 2, "but a quick step that small is a new note");
 }
 
 // Slides into and out of notes used to come out as short notes of their own.

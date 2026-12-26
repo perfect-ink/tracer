@@ -37,7 +37,8 @@
  5. Vibrato, scoops and falls don't make extra notes. A second cheapest-path
     search cuts the pitch line into held notes and the slides between them
     (splitOnPitch). A fragment under 70 ms joins its neighbour, and so do
-    two pieces less than half a semitone apart. A note's pitch is the median
+    two pieces less than 0.6 semitones apart, or up to a semitone apart
+    when the voice only drifts from one to the other. A note's pitch is the median
     while it's held, so the slides around it don't pull it.
 
  Analysis runs at about 22-24 kHz (the input is low-passed and decimated),
@@ -74,7 +75,9 @@ public:
     static constexpr double kUnvoicedCost = 1.0;
     static constexpr double kOutOfRangeCost = 3.0;
     static constexpr double kRangeMargin = 7.0;   // semitones past the singer's 10th/90th percentile
-    static constexpr double kSameNote = 0.5;      // neighbours closer than this, in semitones, are one note
+    static constexpr double kSameNote = 0.6;      // neighbours closer than this, in semitones, are one note
+    static constexpr double kDriftStep = 1.0;     // and so are these, when the voice drifts from one to the other
+    static constexpr double kDriftSpeed = 5.0;    // semitones per second; a new note is reached faster
     // Finding held notes; costs are per second. See splitOnPitch().
     static constexpr double kLevelStep = 0.25;    // how finely held pitches are tried, in semitones
     static constexpr double kFreeWobble = 0.3;    // semitones from the note that cost nothing
@@ -89,7 +92,7 @@ public:
     static constexpr double kRestRange = 0.15;    // semitones it can wander and still rest
     static constexpr double kRestWeight = 4.0;    // times the cost of holding another pitch or sliding
     static constexpr double kRestFreeWobble = 0.2;
-    static constexpr double kNewNoteCost = 7.0;
+    static constexpr double kNewNoteCost = 5.0;
     static constexpr double kShortestNote = 0.07; // seconds
     static constexpr double kJoinedPitch = 0.75;  // closer than this, in semitones, Join Gaps calls one pitch
     static constexpr double kNoisyCrossings = 0.3;  // zero crossings per sample at the analysis rate
@@ -206,7 +209,9 @@ public:
         const double split = 2.0 * std::clamp(options.noteSplit, 0.0, 1.0) - 1.0;
         mNewNoteCost = kNewNoteCost * std::pow(4.0, -split);
         mShortestNote = kShortestNote * std::pow(2.0, -split);
-        mSameNote = kSameNote * std::pow(split < 0.0 ? 3.0 : 1.5, -split);
+        const double joining = std::pow(split < 0.0 ? 3.0 : 1.5, -split);
+        mSameNote = kSameNote * joining;
+        mDriftStep = kDriftStep * joining;
         mJoinGapSeconds = options.joinGapSeconds;
     }
 
@@ -606,7 +611,8 @@ private:
             i = 0;
         }
         for (size_t i = 0; i + 1 < parts.size();) {
-            if (std::fabs(median(parts[i].pitches) - median(parts[i + 1].pitches)) < mSameNote) {
+            const double step = std::fabs(median(parts[i].pitches) - median(parts[i + 1].pitches));
+            if (step < mSameNote || (step < mDriftStep && speedAround(parts[i].last, first, last) < kDriftSpeed)) {
                 join(i);
                 i = 0;
             } else {
@@ -629,6 +635,17 @@ private:
         return resting;
     }
 
+    // The fastest the pitch moves within 50 ms of a slot, in semitones per second.
+    double speedAround(int64_t slot, int64_t first, int64_t last) const {
+        const int64_t reach = slotsFor(0.05), step = slotsFor(0.016);
+        double fastest = 0.0;
+        for (int64_t s = std::max(first + step, slot - reach); s <= std::min(last - step, slot + reach); ++s) {
+            const double moved = std::fabs(mPitch[(size_t)(s + step)] - mPitch[(size_t)(s - step)]);
+            fastest = std::max(fastest, moved / (mHopSeconds * (double)(2 * step)));
+        }
+        return fastest;
+    }
+
     static double median(std::vector<float> values) {
         std::nth_element(values.begin(), values.begin() + (long)values.size() / 2, values.end());
         return values[values.size() / 2];
@@ -642,6 +659,7 @@ private:
     double mNewNoteCost = kNewNoteCost;
     double mShortestNote = kShortestNote;
     double mSameNote = kSameNote;
+    double mDriftStep = kDriftStep;
     double mJoinGapSeconds = 0.0;
     std::vector<float> mPitch;
     std::vector<float> mLevelDb;
