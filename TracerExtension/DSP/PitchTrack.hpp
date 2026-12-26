@@ -98,7 +98,8 @@ public:
     static constexpr double kPieceJump = 6.0;       // semitones from one hop to the next that end a piece
     static constexpr double kOctaveNearby = 4.0;    // seconds either side that count as nearby
     static constexpr double kSureOctave = 3.0;      // the cost of an octave the sound doesn't point to
-    static constexpr double kDoubtfulOctave = 0.5;  // the cost of keeping one the sound does speak against
+    static constexpr double kDoubtfulOctave = 0.3;  // the cost of keeping one the sound does speak against
+    static constexpr double kDoubtfulRise = 0.5;    // and of moving a piece up when it does
     static constexpr double kMostDoubt = 2.5;
     static constexpr double kEvenDip = 0.005;       // dips under this are as good as each other
     static constexpr double kHighestDip = 0.2;      // an octave up has to repeat at least this well
@@ -427,7 +428,7 @@ private:
         }
         if (heardUp > 0.5) {
             cost[1] += kSureOctave * std::max(0.0, 1.0 - std::max(hereIsBetter, lowerShows(12.0)));
-            cost[2] = kDoubtfulOctave * hereIsBetter + kSureOctave * std::max(0.0, upDip - kHighestDip);
+            cost[2] = kDoubtfulRise * hereIsBetter + kSureOctave * std::max(0.0, upDip - kHighestDip);
         }
         return cost;
     }
