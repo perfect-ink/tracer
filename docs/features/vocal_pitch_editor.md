@@ -66,12 +66,12 @@ Tracer records a vocal on the host timeline, traces its notes, and lets the pers
 - Live mode reports its latency change to the host when the Mode or Low Latency parameter is set from the UI or host; a change made by sample-accurate automation inside a render cycle isn't announced.
 - Live mode uses Tracer's own streaming PSOLA rather than a port of Stacker's `EpochTracker` and `PsolaVoice`; the two share the same approach.
 - A capture of a few seconds can still have a note an octave too high, since there's little singing around it to go by; a longer one rarely does.
-- Matching the level keeps a moved note as loud as it was sung by power, not by how loud it sounds to the ear.
+- Matching the level keeps a moved note as loud as it was sung by power, not by how loud it sounds to the ear, so single peaks can go over the recording's, by up to 2 dB with Deeper and Younger. Hard Tune can bring up a little breath at quiet note ends.
 - Large sessions make large plugin states (about 5.5 MB per recorded minute at 48 kHz).
 
 ## History
 
-- Fixed 2026-12-26: corrected notes could come out quieter than they were sung. On a real vocal, Deeper lost up to 7 dB on loud high notes, and falling note ends lost up to 11 dB with A Lot. On synthetic vowels moved up to 5 semitones in pitch and 3 in formant, the change was up to 5.6 dB (9.1 dB in Live with Low Latency) and is now under 0.5 dB (`testLevelWhenMoved`). Not listened to yet.
+- Fixed 2026-12-26: corrected notes could come out quieter than they were sung. On a real vocal, Deeper lost up to 7 dB on loud high notes, and falling note ends lost up to 11 dB with A Lot. On synthetic vowels moved up to 5 semitones in pitch and 3 in formant, the change was up to 5.6 dB (9.1 dB in Live with Low Latency) and is now under 0.5 dB (`testLevelWhenMoved`). On the same vocal, the share of 50 ms moments more than 1 dB off fell from 38% to 1.7% with Deeper, 48% to 2.0% with Younger and 2.4% to 0.6% with Pop; in Live with Deeper, from 52% to 10% (42% to 4% with Low Latency). It takes 1 to 3% more processing in Live. Not listened to yet.
 - Fixed 2026-12-26: notes in short captures landed an octave too high. The tracer now also checks whether the lower octave's own harmonics are there. On a real vocal traced in short pieces, stretches an octave high fell from 198 to 47, and 58 real leaps were missed against 60 before; traced whole, it has no clear octave mistakes and keeps all 5 real leaps. On new thin and raspy synthetic voices, notes an octave high fell from 190 to 149 and an octave low went from 53 to 58. Tracing takes about 0.8 s per minute of audio, up from 0.5.
 - Added 2026-12-26: the up and down arrow keys move the selected notes (`testTransposing`), and the - and = keys zoom out and in.
 - Changed 2026-12-26: Quantize and Snap to Key open as a bar at the bottom instead of a macOS popover.
