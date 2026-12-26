@@ -3,9 +3,10 @@
 #   release published     -> Tracer-<version>.dmg attached to that release
 #   manual run (tag)      -> same, for an existing release (re-publish an old one)
 #
-# Without signing secrets the app is signed ad hoc, so the first launch on
-# another Mac needs right-click > Open. Add these repository (or organization)
-# secrets to get a Developer ID signed and notarized build that opens normally:
+# Without signing secrets the app is signed ad hoc, so another Mac blocks the
+# first launch until it's allowed in System Settings > Privacy & Security. Add
+# these repository (or organization) secrets to get a Developer ID signed and
+# notarized build that opens normally:
 #
 #   MACOS_CERTIFICATE_P12       base64 of a "Developer ID Application" .p12
 #   MACOS_CERTIFICATE_PASSWORD  password of that .p12
@@ -74,8 +75,10 @@ jobs:
       - name: Build
         run: |
           xcodegen generate
+          # Xcode adds the debugging entitlement get-task-allow to anything it doesn't
+          # archive, and Apple won't notarize an app that has it.
           xcodebuild -project Tracer.xcodeproj -scheme TracerApp -configuration Release CONFIGURATION_BUILD_DIR="$PWD/build/Release" \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= build
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO build
 
       - name: Stamp version
         run: |
@@ -132,6 +135,13 @@ jobs:
               while IFS= read -r p; do codesign "${FLAGS[@]}" "$p"; done
             codesign "${FLAGS[@]}" "$a"
             codesign --verify --deep --strict --verbose=2 "$a"
+            for b in "$a" "$a"/Contents/PlugIns/*.appex; do
+              [ -d "$b" ] || continue
+              ENTITLEMENTS="$(codesign -d --entitlements - --xml "$b")"
+              if grep -q get-task-allow <<< "$ENTITLEMENTS"; then
+                echo "::error::$b still has get-task-allow, so Apple won't notarize it"; exit 1
+              fi
+            done
           done <<< "$ARTIFACTS"
 
       - name: Package
