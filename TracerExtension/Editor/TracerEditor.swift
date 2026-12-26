@@ -64,11 +64,9 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private var segmentNotes: Set<UUID> = []
 
     // Keep Notes: capturing again only adds notes where there are none.
-    /// Whether the pass being recorded keeps existing notes. Set when it
-    /// starts, so turning the switch mid-pass waits for the next one.
+    /// Whether the pass being recorded keeps existing notes. Turning the
+    /// switch while capturing starts a new pass from there.
     private var passKeepsNotes = true
-    /// Keep Notes as last published to the render thread.
-    private var publishedKeepNotes: Bool?
     /// Where deleted notes were sung. They stay deleted when that stretch is
     /// captured again, and their audio stays so undo can bring them back.
     private var deletedRegions: [RecordedRegion] = []
@@ -181,7 +179,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         let slow = findingSince.map { CACurrentMediaTime() - $0 > 0.3 } ?? false
         if isFindingNotes != slow { isFindingNotes = slow }
 
-        if needsPublish || keepsNotes != publishedKeepNotes {
+        if needsPublish {
             publish()
         }
         logHost()
@@ -221,7 +219,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         switch EventKind(rawValue: event.kind) {
         case .segmentStart:
             liveRegion = nil
-            passKeepsNotes = keepsNotes
+            passKeepsNotes = event.value >= 0.5
             passNumber += 1
             // New audio replaces what older note lists pointed at.
             if !passKeepsNotes { clearHistory() }
@@ -270,12 +268,6 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         case nil:
             break
         }
-    }
-
-    /// The Keep Notes switch, or for a pass under way, how it was when the pass began.
-    private var keepsNotes: Bool {
-        if liveRegion != nil { return passKeepsNotes }
-        return (audioUnit?.kernel.getParameter(TracerParameterAddress.keepNotes.rawValue) ?? 1) >= 0.5
     }
 
     /// Where a live note that began at `start` and has reached `end` stops:
@@ -372,7 +364,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             audioUnit.kernel.readPassAudio(&samples, block.count)
             // Hosts round where they are, so a take can skip or repeat a few samples.
             let step = passRuns.last.map { block.start - $0.end }
-            guard let step, abs(step) <= Int64(0.01 * sampleRate), abs(step) < block.count else {
+            guard !block.startsPass, let step, abs(step) <= Int64(0.01 * sampleRate), abs(step) < block.count else {
                 passRuns.append(PassRun(start: block.start, end: block.start + block.count, samples: samples))
                 continue
             }
@@ -689,7 +681,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             changeHistory { $0.deletedRegions = RecordedRegion.subtracting(replaced, from: $0.deletedRegions) }
         }
         let kept = notes.removingNotes(sungIn: region, keeping: segmentNotes)
-        if kept.count != notes.count {
+        if kept != notes {
             notes = kept
         }
     }
@@ -703,8 +695,6 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
 
     private func publish() {
         needsPublish = false
-        let keeping = keepsNotes
-        publishedKeepNotes = keeping
         var allRegions = regions
         if let liveRegion { allRegions.append(liveRegion) }
         // Drawn curves go in one shared array that the notes index into.
@@ -719,7 +709,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             return data
         }
         let regionData = allRegions.map(\.data)
-        let keptData = keeping ? keptRegions().map(\.data) : []
+        let keptData = keptRegions().map(\.data)
         noteData.withUnsafeBufferPointer { notePointer in
             regionData.withUnsafeBufferPointer { regionPointer in
                 drawn.withUnsafeBufferPointer { drawnPointer in

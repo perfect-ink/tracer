@@ -252,6 +252,18 @@ struct TracedNote: Identifiable, Codable, Equatable {
         return (first, second)
     }
 
+    /// The note up to `source` in the sung audio.
+    func cut(atSource source: Double) -> TracedNote {
+        var note = self
+        note.end = playbackTime(atSource: source)
+        note.sourceEnd = source
+        if let curve = drawnCurve, sourceEnd > sourceStart {
+            let fraction = (source - sourceStart) / (sourceEnd - sourceStart)
+            note.drawnCurve = Array(curve[...Int((fraction * Double(curve.count - 1)).rounded())])
+        }
+        return note
+    }
+
     /// Joins this note with a later one into a single note at this note's pitch.
     func merged(with later: TracedNote) -> TracedNote {
         // One note has one octave: the longer one's, if they were put right differently.
@@ -467,10 +479,13 @@ extension Array where Element == TracedNote {
         return changed
     }
 
-    /// Removes notes whose sung audio overlaps `region`, except those in `keeping`.
+    /// Removes what was sung in `region`, except notes in `keeping`. A note
+    /// that began before it keeps that part, unless it's too short to be a note.
     func removingNotes(sungIn region: RecordedRegion, keeping: Set<UUID>) -> [TracedNote] {
-        filter { note in
-            keeping.contains(note.id) || note.sourceEnd <= region.start || note.sourceStart >= region.end
+        compactMap { note in
+            if keeping.contains(note.id) || note.sourceEnd <= region.start || note.sourceStart >= region.end { return note }
+            guard region.start - note.sourceStart >= TracedNote.minimumLength * 2 else { return nil }
+            return note.cut(atSource: region.start)
         }
     }
 

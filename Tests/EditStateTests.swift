@@ -40,6 +40,7 @@ struct EditStateTests {
         testLaterPassesSettleOctaves()
         testSameRecording()
         testVoiceRange()
+        testCapturingOverNotes()
         print(failures == 0 ? "Note tests passed" : "\(failures) note tests failed")
         exit(failures == 0 ? 0 : 1)
     }
@@ -172,6 +173,19 @@ struct EditStateTests {
         listener.hear(nil)
         for _ in 0..<40 { listener.hear(66.9) }
         check(listener.range == VoiceRange(lowest: 43, highest: 69), "it goes by the notes that are held")
+    }
+
+    static func testCapturingOverNotes() {
+        let before = traced(0, 1, 60), across = traced(1.5, 2.5, 62), after = traced(3, 4, 64), new = traced(2.1, 2.6, 65)
+        var stretched = traced(1.8, 2.8, 67).withEnd(3.8)
+        stretched.drawnCurve = (0...10).map(Float.init)
+        let left = [before, across, stretched, after, new]
+            .removingNotes(sungIn: RecordedRegion(start: 2, end: 3.5), keeping: [new.id])
+        check(left.map(\.id) == [before.id, across.id, stretched.id, new.id], "notes sung after it began are replaced")
+        check(left[1].sourceEnd == 2 && left[1].end == 2, "one it began partway through keeps its beginning")
+        check(abs(left[2].end - 2.2) < 1e-9 && left[2].drawnCurve == [0, 1, 2], "stretched and drawn on as it was")
+        let sliver = [traced(1.97, 3, 60)].removingNotes(sungIn: RecordedRegion(start: 2, end: 3), keeping: [])
+        check(sliver.isEmpty, "unless hardly any of it is left")
     }
 
     static func testPitchNearATake() {

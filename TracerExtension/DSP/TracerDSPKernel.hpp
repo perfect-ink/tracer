@@ -446,7 +446,7 @@ public:
 
     // Publishes the edited notes and recorded regions to the render thread.
     // `drawn` holds every note's drawn curve, which the notes index into.
-    // `kept` is what Capture mustn't record over (sorted, non-overlapping).
+    // `kept` is what a pass that keeps notes mustn't record over (sorted, non-overlapping).
     void publishEdits(const TracerNoteData* notes, int32_t noteCount,
                       const TracerRegionData* regions, int32_t regionCount,
                       const float* drawn, int32_t drawnCount,
@@ -690,19 +690,28 @@ private:
     // MARK: Recording
 
     void record(const float* input, int64_t timeline, AUAudioFrameCount frameCount) {
-        if (!mSegmentOpen || !TimelineAudio::continuesTake(timeline, mRecordExpected, mSampleRate)) {
+        // Switching Keep Notes starts a new pass here, so it takes effect at once.
+        const bool startsPass = !mSegmentOpen || mKeepNotes != mSegmentKeepsNotes ||
+            !TimelineAudio::continuesTake(timeline, mRecordExpected, mSampleRate);
+        if (startsPass) {
             closeRecording();
             mSegmentOpen = true;
+            mSegmentKeepsNotes = mKeepNotes;
             sendSegmentEvent(TraceEvent::SegmentStart, timeline);
             mEditor->host.takeStarts.fetch_add(1, std::memory_order_relaxed);
             mEditor->recording.store(true, std::memory_order_relaxed);
         }
-        mEditor->edits.acquire().forEachUnkept(timeline, (int64_t)frameCount, mSampleRate, [&](int64_t first, int64_t count) {
+        const auto write = [&](int64_t first, int64_t count) {
             if (!mEditor->audio.write(first, input + (first - timeline), count)) {
                 mEditor->droppedAudio.store(true, std::memory_order_relaxed);
             }
-        });
-        mEditor->passAudio.write(timeline, input, (int64_t)frameCount);
+        };
+        if (mSegmentKeepsNotes) {
+            mEditor->edits.acquire().forEachUnkept(timeline, (int64_t)frameCount, mSampleRate, write);
+        } else {
+            write(timeline, (int64_t)frameCount);
+        }
+        mEditor->passAudio.write(timeline, input, (int64_t)frameCount, startsPass);
         mRecordExpected = timeline + (int64_t)frameCount;
         mEditor->recordHeadSeconds.store((double)mRecordExpected / mSampleRate, std::memory_order_relaxed);
     }
@@ -722,6 +731,7 @@ private:
         event.kind = kind;
         event.id = ++mSegmentId;
         event.time = (double)timeline / mSampleRate;
+        event.value = mSegmentKeepsNotes ? 1.0 : 0.0;
         mEditor->events.push(event);
     }
 
@@ -825,7 +835,7 @@ private:
         NoteActionList actions = mNoteStateMachine.update(hop.gatesPassed, hop.note, hop.cents, hop.velocity, mPitchBendEnable);
         emitActions(hopTime, actions);
 
-        if (recording && centerSample >= 0 && !mEditor->edits.acquire().isKept(centerSeconds)) {
+        if (recording && centerSample >= 0 && !(mSegmentKeepsNotes && mEditor->edits.acquire().isKept(centerSeconds))) {
             mEditor->audio.writeCurve(centerSample / kHopSize, (float)hop.pitch);
         }
         mNoteTracer.hop(recording, centerSeconds, confirmSeconds, actions, hop.pitch);
@@ -906,6 +916,7 @@ private:
     // Capture leaves existing notes alone. The editor reads it and publishes
     // what to keep, so the render thread only looks at the snapshot.
     bool mKeepNotes = true;
+    bool mSegmentKeepsNotes = true;  // Keep Notes, as the pass being recorded has it
 
     AnalysisRingBuffer mRingBuffer;
     std::vector<float> mAnalysisWindow;

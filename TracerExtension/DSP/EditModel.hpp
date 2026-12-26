@@ -267,7 +267,7 @@ struct TraceEvent {
     int32_t kind = NoteStart;
     uint32_t id = 0;
     double time = 0.0;     // timeline seconds
-    double value = 0.0;    // NoteStart: detected MIDI note; NoteEnd: average pitch
+    double value = 0.0;    // NoteStart: detected MIDI note; NoteEnd: average pitch; segments: 1 when notes are kept
     float velocity = 0.0f;
     // NoteStart, from OfflineTracer: the octave this note might be in instead,
     // 12 or -12 semitones away, or 0 when it's clear.

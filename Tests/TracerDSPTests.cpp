@@ -1524,15 +1524,15 @@ void testPassAudio() {
     PassAudioBlock read;
     for (int round = 0; round < 400; ++round) {  // several times round the buffer
         for (float& sample : block) sample = next++;
-        pass.write(round * 1000, block.data(), 1000);
-        same = same && pass.next(read) && read.start == round * 1000 && read.count == 1000;
+        pass.write(round * 1000, block.data(), 1000, round == 0);
+        same = same && pass.next(read) && read.start == round * 1000 && read.count == 1000 && read.startsPass == (round == 0);
         pass.read(got.data(), read.count);
         for (float sample : got) same = same && sample == expected++;
     }
     check(same, "a pass's audio comes through in order");
     check(!pass.next(read), "and only once");
     for (int64_t at = 0; at < PassAudio::kCapacity + 5000; at += 1000) {
-        pass.write(at, block.data(), 1000);
+        pass.write(at, block.data(), 1000, at == 0);
     }
     int64_t total = 0;
     while (pass.next(read)) {

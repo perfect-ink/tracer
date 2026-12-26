@@ -10,6 +10,7 @@
 struct PassAudioBlock {
     int64_t start = 0;  // timeline sample
     int64_t count = 0;
+    bool startsPass = false;
 };
 
 /*
@@ -30,8 +31,9 @@ public:
 
     PassAudio() : mSamples((size_t)kCapacity) {}
 
-    // Render thread.
-    void write(int64_t timeline, const float* input, int64_t count) {
+    // Render thread. A pass can start right where the last one ended, so the
+    // first block of each says so.
+    void write(int64_t timeline, const float* input, int64_t count, bool startsPass) {
         if (count <= 0 || mHead + count - mTail.load(std::memory_order_acquire) > kCapacity) {
             return;
         }
@@ -40,7 +42,7 @@ public:
         std::copy(input, input + first, mSamples.begin() + at);
         std::copy(input + first, input + count, mSamples.begin());
         // Pushing the block is what shows its samples to the reader.
-        if (mBlocks.push(PassAudioBlock{timeline, count})) {
+        if (mBlocks.push(PassAudioBlock{timeline, count, startsPass})) {
             mHead += count;
         }
     }
