@@ -350,13 +350,13 @@ struct PianoRollView: View {
     }
 
     private func continueDrag(_ value: DragGesture.Value) {
-        let (across, up) = (value.translation.width, value.translation.height)
-        if drag?.keepsTime == nil, hypot(across, up) >= 6 {
-            drag?.keepsTime = abs(up) >= abs(across)
+        let (across, down) = (value.translation.width, value.translation.height)
+        if drag?.keepsTime == nil, hypot(across, down) >= 6 {
+            drag?.keepsTime = abs(down) >= abs(across)
         }
         guard let drag else { return }
         var seconds = Double(across / pointsPerSecond)
-        let rows = Double(-up / PianoRollLayout.rowHeight)
+        let rows = Double(-down / PianoRollLayout.rowHeight)
         let fine = NSEvent.modifierFlags.contains(.option)
         let semitones = fine ? rows : rows.rounded()
         // Command snaps the moved start, or the dragged edge, to the quantize grid.
