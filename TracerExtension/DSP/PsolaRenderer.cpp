@@ -104,12 +104,20 @@ void PsolaRenderer::render(const TimelineAudio& audio, const EditSnapshot& edits
         const double outputSeconds = mark / mSampleRate;
         const double sourceSeconds = edits.sourceTime(outputSeconds);
         const double source = sourceSeconds * mSampleRate;
-        const float sung = audio.curveAt((int64_t)source);
+        float sung = audio.pitchAt(source);
         const bool voiced = sung > 0.0f;
-
-        const double analysisPeriod = voiced
-            ? std::clamp(mSampleRate / midiToFrequency(sung), minPeriod, mMaxPeriod)
-            : mUnvoicedPeriod;
+        const auto periodOf = [&](float pitch) {
+            return std::clamp(mSampleRate / midiToFrequency(pitch), minPeriod, mMaxPeriod);
+        };
+        if (voiced) {
+            // This mark's period lasts until the next mark, so it takes the
+            // pitch half way there. The pitch at the mark itself lags a slide.
+            const float ahead = audio.pitchAt(source + periodOf(sung) / 2.0);
+            if (ahead > 0.0f && std::fabs(ahead - sung) <= TimelineAudio::kLargestSlide) {
+                sung = ahead;
+            }
+        }
+        const double analysisPeriod = voiced ? periodOf(sung) : mUnvoicedPeriod;
         const int64_t half = std::max<int64_t>(1, std::llround(analysisPeriod));
 
         if (mark - (double)half >= (double)blockEnd) {

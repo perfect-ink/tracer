@@ -36,7 +36,7 @@
     breaths and "s", all cost more as pitched.
  5. Vibrato, scoops and falls don't make extra notes. A second cheapest-path
     search cuts the pitch line into held notes and the slides between them
-    (splitOnPitch). A fragment under 90 ms joins its neighbour, and so do
+    (splitOnPitch). A fragment under 70 ms joins its neighbour, and so do
     two pieces less than half a semitone apart. A note's pitch is the median
     while it's held, so the slides around it don't pull it.
 
@@ -83,8 +83,14 @@ public:
     static constexpr double kSlideCost = 20.0;
     static constexpr double kStillCost = 230.0;   // sliding while the pitch stays put
     static constexpr double kSlideSpeed = 3.5;    // semitones per second that count as moving
-    static constexpr double kNewNoteCost = 5.0;
-    static constexpr double kShortestNote = 0.09; // seconds
+    // Where the voice rests on a pitch, that pitch counts for more: a quick
+    // note rests on its own, while vibrato and drift keep moving.
+    static constexpr double kRestReach = 0.02;    // seconds either side that have to rest
+    static constexpr double kRestRange = 0.15;    // semitones it can wander and still rest
+    static constexpr double kRestWeight = 4.0;    // times the cost of holding another pitch or sliding
+    static constexpr double kRestFreeWobble = 0.2;
+    static constexpr double kNewNoteCost = 7.0;
+    static constexpr double kShortestNote = 0.07; // seconds
     static constexpr double kJoinedPitch = 0.75;  // closer than this, in semitones, Join Gaps calls one pitch
     static constexpr double kNoisyCrossings = 0.3;  // zero crossings per sample at the analysis rate
     static constexpr double kClearlyPitched = 0.15; // a dip this deep is a voice, however bright the vowel
@@ -472,9 +478,10 @@ private:
      notes. Every hop is either held, on some pitch, or sliding. Holding
      costs more the further the voice is from that pitch (a little wobble is
      free), sliding is cheap while the pitch really moves and dear while it
-     stays put, and starting a new note costs a fixed amount; the cheapest reading of the whole run wins. So a
-     scoop or a fall is a slide, not a string of short notes, while a quick
-     note that is held at all still counts.
+     stays put, and starting a new note costs a fixed amount; the cheapest
+     reading of the whole run wins. Both count for more where the voice
+     rests on a pitch. So a scoop or a fall is a slide, not a string of
+     short notes, while a quick note that is held at all still counts.
 
      A slide belongs to the note it leads into or, at the end of a run, the
      one it falls from. Between two notes it's shared where the pitch is half way.
@@ -490,19 +497,22 @@ private:
         const size_t sliding = levels;  // the last state
         // Costs are per second of singing, so the hop length doesn't matter.
         const int64_t reach = slotsFor(0.02);
+        const std::vector<bool> resting = restingSlots(first, last);
         const auto slideCost = [&](size_t index) {
             const int64_t before = std::max(first, first + (int64_t)index - reach);
             const int64_t after = std::min(last, first + (int64_t)index + reach);
             const double speed = std::fabs(mPitch[(size_t)after] - mPitch[(size_t)before]) /
                 (mHopSeconds * (double)(after - before));
-            return mHopSeconds * (speed >= kSlideSpeed ? kSlideCost : kStillCost);
+            return mHopSeconds * (speed >= kSlideSpeed ? kSlideCost : kStillCost * (resting[index] ? kRestWeight : 1.0));
         };
 
         std::vector<double> total(levels + 1), next(levels + 1);
         std::vector<int32_t> from(count * (levels + 1));
         const auto holdCost = [&](size_t index, size_t level) {
             const double away = std::fabs((double)mPitch[(size_t)first + index] - (base + kLevelStep * (double)level));
-            return kHoldCost * mHopSeconds * std::min(kFarthest, std::max(0.0, away - kFreeWobble));
+            const double weight = resting[index] ? kRestWeight : 1.0;
+            const double wobble = resting[index] ? kRestFreeWobble : kFreeWobble;
+            return weight * kHoldCost * mHopSeconds * std::min(kFarthest, std::max(0.0, away - wobble));
         };
         for (size_t j = 0; j < levels; ++j) {
             total[j] = holdCost(0, j);
@@ -574,7 +584,7 @@ private:
             parts.push_back(std::move(part));
         }
 
-        // Fragments under 90 ms join their longer neighbour, and two pieces
+        // Fragments under 70 ms join their longer neighbour, and two pieces
         // at nearly the same pitch are one note that drifts.
         const auto join = [&](size_t left) {
             Part& into = parts[left];
@@ -606,6 +616,17 @@ private:
         for (Part& part : parts) {
             out.push_back(Note{part.first, part.last, median(part.pitches), loudest(part.first, part.last)});
         }
+    }
+
+    // Which slots of a run have the voice resting on one pitch around them.
+    std::vector<bool> restingSlots(int64_t first, int64_t last) const {
+        std::vector<bool> resting((size_t)(last - first + 1), false);
+        const int64_t reach = slotsFor(kRestReach);
+        for (int64_t s = first + reach; s + reach <= last; ++s) {
+            const auto [low, high] = std::minmax_element(mPitch.begin() + s - reach, mPitch.begin() + s + reach + 1);
+            resting[(size_t)(s - first)] = *high - *low < kRestRange;
+        }
+        return resting;
     }
 
     static double median(std::vector<float> values) {

@@ -29,6 +29,7 @@
 class TimelineAudio {
 public:
     static constexpr int kHopSize = 256;
+    static constexpr float kLargestSlide = 2.0f;  // semitones between hops; further is a jump to another note
     static constexpr int64_t kChunkSamples = 1 << 16;
     static constexpr int kCurvePerChunk = (int)(kChunkSamples / kHopSize);
     static constexpr int kMaxChunks = 4096;  // ~93 minutes at 48 kHz
@@ -181,6 +182,18 @@ public:
     }
 
     float curveAtHop(int64_t hop) const { return curveAt(hop * kHopSize); }
+
+    // The traced pitch between hops, so a slide is read as a slide and not as
+    // steps that lag behind it. Steps to the hop's own value beside unvoiced
+    // hops and where the pitch jumps to another note.
+    float pitchAt(double sample) const {
+        const auto hop = (int64_t)std::floor(sample / (double)kHopSize);
+        const float here = curveAtHop(hop), next = curveAtHop(hop + 1);
+        if (here <= 0.0f || next <= 0.0f || std::fabs(next - here) > kLargestSlide) {
+            return here;
+        }
+        return here + (next - here) * (float)(sample / (double)kHopSize - (double)hop);
+    }
 
     void copyAudio(int64_t start, float* out, int64_t count) const {
         for (int64_t i = 0; i < count; ++i) {

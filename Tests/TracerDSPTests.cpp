@@ -515,6 +515,46 @@ void testSlidesArentNotes() {
     check(right, "scoops and falls belong to their notes, and a quick held note still counts");
 }
 
+// A quick legato run: 32 notes of 95 to 115 ms with 30 ms slides between them.
+void testFastRuns() {
+    const std::array<int, 16> steps = {60, 62, 64, 65, 67, 65, 64, 62, 60, 64, 67, 64, 69, 67, 62, 64};
+    struct Sung { double start, pitch; };
+    std::vector<Sung> sung;
+    double end = 0.2;
+    for (int i = 0; i < 32; ++i) {
+        sung.push_back({end, (double)steps[(size_t)i % steps.size()]});
+        end += 0.095 + 0.005 * (i % 5);
+    }
+    const double slide = 0.03;
+    std::vector<float> samples((size_t)((end + 0.2) * kRate), 0.0f);
+    double phase = 0.0;
+    size_t note = 0;
+    for (auto i = (size_t)(sung[0].start * kRate); i < (size_t)(end * kRate); ++i) {
+        const double t = (double)i / kRate;
+        while (note + 1 < sung.size() && t >= sung[note + 1].start - slide / 2.0) ++note;
+        // Each slide is centred on the moment the next note starts.
+        const double along = note > 0 ? std::clamp((t - sung[note].start) / slide + 0.5, 0.0, 1.0) : 1.0;
+        const double from = note > 0 ? sung[note - 1].pitch : sung[0].pitch;
+        phase += 2.0 * M_PI * midiToHz(from + (sung[note].pitch - from) * along) / kRate;
+        samples[i] = (float)(0.3 * std::sin(phase) + 0.2 * std::sin(2.0 * phase));
+    }
+    OfflineTracer tracer;
+    tracer.trace(samples.data(), (int64_t)samples.size(), kRate, 0, TraceOptions{});
+    std::vector<TraceEvent> events;
+    for (int32_t i = 0; i < tracer.eventCount(); ++i) {
+        events.push_back(tracer.eventAt(i));
+    }
+    const auto found = synthvocal::notesIn(events);
+    int right = 0;
+    for (const Sung& wanted : sung) {
+        right += std::any_of(found.begin(), found.end(), [&](const synthvocal::FoundNote& f) {
+            return near(f.start, wanted.start, 0.04) && std::lround(f.pitch) == std::lround(wanted.pitch);
+        });
+    }
+    std::printf("     fast run: %d of %d notes right, %d found\n", right, (int)sung.size(), (int)found.size());
+    check(right >= 31 && found.size() <= sung.size(), "a fast legato run keeps its notes apart");
+}
+
 void testRendererTimeStretch() {
     auto audio = std::make_unique<TimelineAudio>();
     recordTone(*audio, 57.0, 1.0);
@@ -550,7 +590,7 @@ void recordVibrato(TimelineAudio& audio, double note, double depth, double secon
     }
     audio.loadAudio(0, samples.data(), count);
     for (int64_t hop = 0; hop * TimelineAudio::kHopSize < count; ++hop) {
-        audio.writeCurve(hop, (float)pitchAt(hop * TimelineAudio::kHopSize + TimelineAudio::kHopSize / 2));
+        audio.writeCurve(hop, (float)pitchAt(hop * TimelineAudio::kHopSize));  // where the tracer centres each hop
     }
 }
 
@@ -622,6 +662,41 @@ void testRendererVibratoAndTransition() {
     std::vector<float> slide = renderSpan(renderer, *flat, *pair, 1.5);
     check(detectHz(slide, 0.68) < midiToHz(58.5), "a 400 ms transition is still sliding up 80 ms in");
     check(near(detectHz(slide, 1.15), midiToHz(59.0), 4.0), "and lands on B3 after it");
+}
+
+// Playback used to read the traced pitch about 4 ms late, so the sliding
+// parts of a corrected note came out up to 12 cents off.
+void testCorrectedSlides() {
+    auto audio = std::make_unique<TimelineAudio>();
+    recordVibrato(*audio, 57.0, 0.5, 1.5);
+    PsolaRenderer renderer;
+    renderer.prepare(kRate, 512);
+    auto edits = singleNote(0.1, 1.4, 0.1, 1.4, 59.0, 57.0, 1.5);
+    const std::vector<float> moved = renderSpan(renderer, *audio, *edits, 1.5);
+
+    // Each cycle's pitch against what was sung at its middle, two semitones up.
+    double worst = 0.0, last = 0.0;
+    for (size_t i = (size_t)(0.3 * kRate); i < (size_t)(1.2 * kRate); ++i) {
+        if (moved[i - 1] < 0.0f && moved[i] >= 0.0f) {
+            const double crossing = (double)i - moved[i] / (moved[i] - moved[i - 1]);
+            if (last > 0.0) {
+                const double sung = 57.0 + 0.5 * std::sin(2.0 * M_PI * 6.0 * (crossing + last) / 2.0 / kRate);
+                worst = std::max(worst, std::fabs(1200.0 * std::log2(kRate / (crossing - last) / midiToHz(sung + 2.0))));
+            }
+            last = crossing;
+        }
+    }
+    std::printf("     furthest from the sung line, moved up: %.2f cents\n", worst);
+    check(worst < 4.0, "a moved note keeps to the sung line while it slides");
+
+    TimelineAudio jump;
+    jump.ensureAllocated(0, 1024);
+    jump.writeCurve(0, 57.0f);
+    jump.writeCurve(1, 58.0f);
+    jump.writeCurve(2, 64.0f);
+    check(near(jump.pitchAt(128.0), 57.5, 1e-6), "the pitch between two hops is read between them");
+    check(jump.pitchAt(384.0) == 58.0f, "but not across a jump to another note");
+    check(jump.pitchAt(640.0) == 64.0f, "or into an unvoiced hop");
 }
 
 void testRendererDrawnCurve() {
@@ -1264,9 +1339,11 @@ int main() {
     testLiveOctaves();
     testDriftingNoteStaysWhole();
     testSlidesArentNotes();
+    testFastRuns();
     testRendererTimeStretch();
     testRendererPassThrough();
     testRendererVibratoAndTransition();
+    testCorrectedSlides();
     testRendererDrawnCurve();
     testQuantize();
     testResample();
