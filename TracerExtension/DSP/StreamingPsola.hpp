@@ -37,7 +37,8 @@ public:
         double formant = 1.0;
     };
 
-    void prepare(int delay, double unvoicedPeriod) {
+    void prepare(double sampleRate, int delay, double unvoicedPeriod, double maxPeriod) {
+        mLevel.prepare(sampleRate, maxPeriod);
         mDelay = delay;
         mUnvoicedPeriod = unvoicedPeriod;
         reset();
@@ -47,6 +48,7 @@ public:
         mGrains.fill(Grain{});
         mStarted = false;
         mLocked = false;
+        mLevel.reset();
     }
 
     // The output sample for `position`, with input heard up to position + delay.
@@ -75,7 +77,9 @@ public:
             grain.center = voiced ? centerFor(mNextMark, period, voice.formant) : mNextMark;
             grain.formant = voiced ? voice.formant : 1.0;
             // Overlapping Hann grains sum to period / spacing.
-            grain.gain = (float)(spacing / period);
+            const float level = voiced ? levelFor(source, position + mDelay, period, spacing, voice.formant)
+                                       : mLevel.unvoiced(period);
+            grain.gain = (float)(spacing / period) * level;
             mGrains[mNextGrain] = grain;
             mNextGrain = (mNextGrain + 1) % mGrains.size();
             mNextMark += spacing;
@@ -133,6 +137,16 @@ private:
         return mCycle + std::floor((mark + ahead - mCycle) / period) * period;
     }
 
+    // The grain itself reads input that hasn't come yet, so its level comes
+    // from the latest cycle that can be read whole.
+    template <typename Source>
+    float levelFor(const Source& source, int64_t newest, double period, double spacing, double formant) {
+        const auto half = std::max<int64_t>(1, std::llround(period));
+        const double latest = (double)newest - (double)half * std::max(1.0, formant) - kReadAhead;
+        const double center = mCycle + std::floor((latest - mCycle) / period) * period;
+        return mLevel.voiced(source, center, half, formant, spacing);
+    }
+
     // Marks a quarter period apart (two octaves up) overlap eight grains, and
     // a drop in pitch can leave a few longer ones ringing.
     std::array<Grain, 16> mGrains{};
@@ -143,4 +157,5 @@ private:
     double mNextMark = 0.0;
     bool mLocked = false;
     double mCycle = 0.0;
+    psola::LevelMatcher mLevel;
 };

@@ -27,7 +27,8 @@
  sourceTime), takes a two-period Hann grain around the nearest pitch peak
  there and adds it into the output. Changing the mark spacing changes the
  pitch; changing which source time each mark reads from stretches time.
- Formants stay put unless a note asks to move them.
+ Formants stay put unless a note asks to move them, and either way the
+ note stays as loud as it was sung (psola::LevelMatcher).
 
  The recording is fully known ahead of the playhead, so no latency is
  needed. Render-thread safe once prepared: no allocation, no locks.
@@ -75,6 +76,7 @@ private:
     int64_t mExpectedStart = 0;
     double mNextMark = 0.0;
     psola::GrainAligner mAligner;
+    psola::LevelMatcher mLevel;
 
     double mShift = 0.0;
     double mGain = 1.0;

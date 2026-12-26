@@ -955,6 +955,70 @@ void testLiveFormantCharacter() {
     check(centroids[2] > centroids[1] + 20.0, "a shorter throat (formant up) brightens it");
 }
 
+// A steady vowel without breath.
+std::vector<float> vowel(double note, double seconds) {
+    std::vector<float> samples((size_t)(seconds * kRate));
+    double phase = 0.0;
+    for (size_t i = 0; i < samples.size(); ++i) {
+        const double hz = midiToHz(note);
+        phase += 2.0 * M_PI * hz / kRate;
+        for (int harmonic = 1; harmonic * hz < 6000.0; ++harmonic) {
+            const auto formant = [&](double centre, double width) {
+                const double away = (harmonic * hz - centre) / width;
+                return 1.0 / (1.0 + away * away);
+            };
+            const double level = formant(500.0, 90.0) + 0.5 * formant(1200.0, 110.0) + 0.15 * formant(2700.0, 170.0);
+            samples[i] += (float)(0.4 * level / std::sqrt(harmonic) * std::sin(harmonic * phase + 0.05 * harmonic * harmonic));
+        }
+    }
+    return samples;
+}
+
+// Moving a voice moves its harmonics on and off the vowel's peaks. It should
+// stay as loud as it was sung.
+void testLevelWhenMoved() {
+    const auto decibels = [](double a, double b) { return 20.0 * std::log10(a / b); };
+    for (const double note : {47.0, 59.0, 71.0}) {
+        const std::vector<float> sung = vowel(note, 1.5);
+        auto audio = std::make_unique<TimelineAudio>();
+        audio->loadAudio(0, sung.data(), (int64_t)sung.size());
+        for (int64_t hop = 0; hop * TimelineAudio::kHopSize < (int64_t)sung.size(); ++hop) {
+            audio->writeCurve(hop, (float)note);
+        }
+        const double level = rms(sung, 0.5, 1.0);
+        for (const double formant : {-3.0, 0.0, 3.0}) {
+            for (const double shift : {-5.0, -1.0, 0.0, 1.0, 5.0}) {
+                PsolaRenderer renderer;
+                renderer.prepare(kRate, 512);
+                auto edits = singleNote(0.1, 1.4, 0.1, 1.4, note + shift, note, 1.5);
+                edits->notes[0].formantSemitones = (float)formant;
+                const double moved = decibels(rms(renderSpan(renderer, *audio, *edits, 1.5), 0.5, 1.0), level);
+                char what[96];
+                std::snprintf(what, sizeof what, "a note at %.0f moved %+.0f, formant %+.0f, stays as loud (%+.2f dB)", note, shift, formant, moved);
+                check(std::fabs(moved) < 0.5, what);
+            }
+            for (const bool lowLatency : {false, true}) {
+                LiveCorrector corrector;
+                corrector.prepare(kRate, 512, lowLatency);
+                LiveCorrector::Settings settings;
+                settings.retuneMs = 0.0;
+                settings.formantSemitones = formant;
+                settings.midiNote = (int)note + 5;
+                corrector.setSettings(settings);
+                std::vector<float> out(sung.size());
+                for (size_t at = 0; at + 512 <= sung.size(); at += 512) {
+                    corrector.process(&sung[at], &out[at], 512, false);
+                }
+                const double moved = decibels(rms(out, 0.5, 1.0), level);
+                char what[112];
+                std::snprintf(what, sizeof what, "live%s, a note at %.0f moved up 5, formant %+.0f, stays as loud (%+.2f dB)",
+                              lowLatency ? " with low latency" : "", note, formant, moved);
+                check(std::fabs(moved) < 0.5, what);
+            }
+        }
+    }
+}
+
 void testLiveAutoKey() {
     LiveCorrector corrector;
     corrector.prepare(kRate, 512, false);
@@ -1401,6 +1465,7 @@ int main() {
     testLiveStreaming();
     testLiveAutoKey();
     testLiveFormantCharacter();
+    testLevelWhenMoved();
     testMidiTarget();
     std::printf("\n%s (%d failed)\n", failures == 0 ? "All tests passed" : "Tests failed", failures);
     return failures == 0 ? 0 : 1;

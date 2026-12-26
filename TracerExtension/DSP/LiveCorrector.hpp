@@ -177,6 +177,7 @@ private:
     bool mStarted = false;
     double mNextMark = 0.0;
     psola::GrainAligner mAligner;
+    psola::LevelMatcher mLevel;
     StreamingPsola mStreaming;
     StreamingPsola::Voice mVoice;
     double mFormant = 1.0;

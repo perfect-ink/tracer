@@ -3,12 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 /*
  The two steps of time-domain PSOLA that every Tracer renderer shares, written
  against any audio source with sampleAt(int64_t) and readInterpolated(double):
  the recorded timeline (PsolaRenderer) and the live input ring (LiveCorrector).
- Render-thread safe: no allocation.
+ Render-thread safe: only LevelMatcher::prepare allocates.
  */
 namespace psola {
 
@@ -221,5 +222,76 @@ void addGrain(const Source& source, double center, int64_t half, double formantR
         out[i] += sample * window * gain;
     }
 }
+
+/*
+ Keeps a voice as loud as it was sung. Moving its pitch or its formants puts
+ the harmonics at other points of the vowel's peaks, which can take several dB
+ off a held note. A steady voice repeats one grain every `spacing` samples, so
+ folding the grain onto itself at that spacing gives a cycle of the output, and
+ the gain is what makes that cycle's power match the sung one's.
+ */
+class LevelMatcher {
+public:
+    void prepare(double sampleRate, double maxPeriod) {
+        mEaseSamples = kEaseSeconds * sampleRate;
+        mCycle.assign(2 * (size_t)std::ceil(maxPeriod) + 3, 0.0f);
+        reset();
+    }
+
+    // The next grain starts afresh instead of easing from the last one.
+    void reset() { mFresh = true; }
+
+    // The gain for a voiced grain, on top of spacing / half.
+    template <typename Source>
+    float voiced(const Source& source, double center, int64_t half, double formantRatio, double spacing) {
+        const bool moved = std::fabs(spacing / (double)half - 1.0) > kMoved || std::fabs(formantRatio - 1.0) > kMoved;
+        return ease(moved ? match(source, center, half, formantRatio, spacing) : 1.0, (double)half);
+    }
+
+    float unvoiced(double period) { return ease(1.0, period); }
+
+private:
+    static constexpr double kEaseSeconds = 0.015;
+    static constexpr double kMostChange = 4.0;  // 12 dB either way
+    static constexpr double kMoved = 0.002;     // about 3 cents; rounding `half` alone is less for most voices
+
+    float ease(double gain, double samples) {
+        mGain = mFresh ? gain : mGain + (1.0 - std::exp(-samples / mEaseSamples)) * (gain - mGain);
+        mFresh = false;
+        return (float)mGain;
+    }
+
+    template <typename Source>
+    double match(const Source& source, double center, int64_t half, double formantRatio, double spacing) {
+        half = std::min<int64_t>(half, ((int64_t)mCycle.size() - 1) / 2);
+        const auto cycle = std::clamp<int64_t>(std::llround(spacing), 1, 2 * half + 1);
+        std::fill(mCycle.begin(), mCycle.begin() + cycle, 0.0f);
+        const auto middle = (int64_t)std::llround(center);
+        const double windowStep = M_PI / (double)half;
+        double sung = 0.0;
+        int64_t slot = 0;
+        for (int64_t i = -half; i <= half; ++i) {
+            const double window = 0.5 + 0.5 * std::cos(windowStep * (double)i);
+            const double sample = source.sampleAt(middle + i);
+            sung += window * sample * sample;
+            mCycle[(size_t)slot] += (float)window * source.readInterpolated(center + (double)i * formantRatio);
+            slot = slot + 1 == cycle ? 0 : slot + 1;
+        }
+        double played = 0.0;
+        for (int64_t i = 0; i < cycle; ++i) {
+            played += (double)mCycle[(size_t)i] * (double)mCycle[(size_t)i];
+        }
+        played *= spacing / (double)half;  // the grains play at spacing / half, once every `spacing` samples
+        if (sung < 1.0e-9 || played < 1.0e-12) {
+            return 1.0;
+        }
+        return std::clamp(std::sqrt(sung / played), 1.0 / kMostChange, kMostChange);
+    }
+
+    std::vector<float> mCycle;
+    double mEaseSamples = 720.0;
+    double mGain = 1.0;
+    bool mFresh = true;
+};
 
 }  // namespace psola

@@ -12,6 +12,7 @@ void PsolaRenderer::prepare(double sampleRate, int maxFrames) {
     mMaxPeriod = std::ceil(sampleRate / kMinFrequencyHz);
     mUnvoicedPeriod = std::round(sampleRate * 0.005);
     mAccumulator.assign((size_t)maxFrames + (size_t)(2.0 * mMaxPeriod) + 16, 0.0f);
+    mLevel.prepare(sampleRate, mMaxPeriod);
     reset();
 }
 
@@ -91,6 +92,7 @@ void PsolaRenderer::render(const TimelineAudio& audio, const EditSnapshot& edits
         std::fill(mAccumulator.begin(), mAccumulator.end(), 0.0f);
         mNextMark = (double)timelineStart;
         mAligner.unlock();
+        mLevel.reset();
         mStarted = true;
         snapSmoothers = true;
     }
@@ -155,7 +157,9 @@ void PsolaRenderer::render(const TimelineAudio& audio, const EditSnapshot& edits
 
         // Overlapping Hann grains sum to analysis/synthesis period, so scale
         // by the inverse to keep the level steady across pitch ratios.
-        const float gain = (float)(synthesisPeriod / analysisPeriod * mGain);
+        const float level = voiced ? mLevel.voiced(audio, center, half, mFormant, synthesisPeriod)
+                                   : mLevel.unvoiced(analysisPeriod);
+        const float gain = (float)(synthesisPeriod / analysisPeriod * mGain) * level;
         psola::addGrain(audio, center, half, mFormant, gain, mAccumulator.data(),
                         mark - (double)timelineStart, accumulatorSize);
 

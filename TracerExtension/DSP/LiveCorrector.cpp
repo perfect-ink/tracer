@@ -19,7 +19,7 @@ void LiveCorrector::prepare(double sampleRate, int maxFrames, bool lowLatency) {
         mWindow = 2 * (int)std::ceil(sampleRate / kFastMinFrequencyHz);
         mHop = (int)std::lround(sampleRate * kFastHopSeconds);
         mLatency = (int)std::lround(sampleRate * kFastDelaySeconds);
-        mStreaming.prepare(mLatency, mUnvoicedPeriod);
+        mStreaming.prepare(sampleRate, mLatency, mUnvoicedPeriod, std::ceil(sampleRate / 55.0));
     } else {
         mWindow = 1024;
         mHop = mWindow / 4;
@@ -40,6 +40,7 @@ void LiveCorrector::prepare(double sampleRate, int maxFrames, bool lowLatency) {
     mHistory.data.assign(historySize, 0.0f);
     mHistory.mask = historySize - 1;
     mAccumulator.assign((size_t)maxFrames + (size_t)(2.0 * mMaxPeriod) + 16, 0.0f);
+    mLevel.prepare(sampleRate, mMaxPeriod);
     reset();
 }
 
@@ -240,6 +241,7 @@ void LiveCorrector::process(const float* input, float* output, int frameCount, b
         std::fill(mAccumulator.begin(), mAccumulator.end(), 0.0f);
         mNextMark = (double)blockStart;
         mAligner.unlock();
+        mLevel.reset();
         mFormant = formantRatio();
         mStarted = true;
     }
@@ -276,7 +278,9 @@ void LiveCorrector::process(const float* input, float* output, int frameCount, b
 
         // Overlapping Hann grains sum to analysis/synthesis period, so scale
         // by the inverse to keep the level steady.
-        const auto gain = (float)(synthesisPeriod / analysisPeriod);
+        const float level = voiced ? mLevel.voiced(mHistory, center, half, mFormant, synthesisPeriod)
+                                   : mLevel.unvoiced(analysisPeriod);
+        const float gain = (float)(synthesisPeriod / analysisPeriod) * level;
         psola::addGrain(mHistory, center, half, mFormant, gain, mAccumulator.data(), mark - (double)blockStart,
                         accumulatorSize);
         mNextMark += synthesisPeriod;
