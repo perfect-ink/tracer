@@ -20,7 +20,7 @@ struct LiveView: View {
                 ParameterToggle(param: parameterTree.live.lowLatency)
                     .toggleStyle(.voltaSwitch)
                     .fixedSize()
-                    .help("For singing through on stage: 5 ms behind instead of 32. The first moment of each note comes out as sung")
+                    .tooltip("For singing through on stage: 5 ms behind instead of 32. The first moment of each note comes out as sung")
                 VoiceRangeControl(lowest: parameterTree.live.voiceLowest, highest: parameterTree.live.voiceHighest,
                                   rawParameterTree: rawParameterTree, editor: editor)
                 Spacer()
@@ -50,7 +50,7 @@ struct LiveToggle: View {
             set: { mode.value = AUValue($0 ? TracerMode.live : editorMode) }
         ))
         .toggleStyle(.voltaSwitch)
-        .help("Correct the vocal as it's sung")
+        .tooltip("Correct the vocal as it's sung")
     }
 }
 

@@ -36,6 +36,7 @@ struct TracerMainView: View {
         .frame(minWidth: WindowSizer.minimum.width, minHeight: WindowSizer.minimum.height)
         .overlay(alignment: .bottomTrailing) { ResizeCorner(sizer: windowSizer) }
         .background(Color.voltaCanvas)
+        .showsTooltips()
         .voltaControls()
         .tint(accent)
         .fileExporter(isPresented: $exportingMIDI, document: MIDIDocument(data: editor.midiFileData()),
@@ -50,6 +51,7 @@ struct TracerMainView: View {
             } cancel: {
                 pendingImport = nil
             }
+            .showsTooltips()
         }
         .alert("Couldn't import the audio", isPresented: Binding(
             get: { importError != nil }, set: { if !$0 { importError = nil } }
@@ -113,7 +115,7 @@ struct TracerMainView: View {
                 VoltaOption("Draw", value: PianoRollTool.pencil, symbol: "pencil"),
             ], selection: $tool)
             .labelStyle(compact ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
-            .help("Select moves and stretches notes; Draw draws their pitch")
+            .tooltip("Select moves and stretches notes; Draw draws their pitch")
             iconButton("scissors", help: "Split the selected notes at the playhead") { editor.splitSelected() }
                 .disabled(editor.selection.isEmpty)
             iconButton("arrow.triangle.merge", help: "Merge the selected notes") { editor.mergeSelected() }
@@ -159,6 +161,7 @@ struct TracerMainView: View {
         .opacity(openBar == nil ? 1 : 0)
         .disabled(openBar != nil)
         .accessibilityHidden(openBar != nil)
+        .tooltipsDisabled(openBar != nil)
         .focused($bottomBarFocused)
         // Disabling a knob doesn't take the arrow keys from it.
         .onChange(of: openBar) { _, bar in
@@ -217,7 +220,7 @@ struct ToolbarButton: View {
                     .fill(palette.text.opacity(isOn ? VoltaTokens.opacityControlFillHover : 0)))
         }
         .buttonStyle(.voltaHover)
-        .help(help)
+        .tooltip(help)
         .accessibilityLabel(help)
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
@@ -284,7 +287,7 @@ private struct ModePicker: View {
             get: { TracerMode.index(param) },
             set: { param.value = AUValue($0) }
         ))
-        .help("Capture listens to the track and adds its notes. Play plays what's captured, with your edits")
+        .tooltip("Capture listens to the track and adds its notes. Play plays what's captured, with your edits")
     }
 }
 
@@ -300,7 +303,7 @@ private struct OverNotesPicker: View {
                 VoltaOption("Keep", value: true),
                 VoltaOption("Replace", value: false),
             ], selection: $param.boolValue)
-            .help("Capturing over notes: Keep leaves them and only fills gaps. Replace captures them again. You can switch while capturing")
+            .tooltip("Capturing over notes: Keep leaves them and only fills gaps. Replace captures them again. You can switch while capturing")
         }
     }
 }
@@ -337,12 +340,12 @@ private struct RecordingStatus: View {
                 .lineLimit(1)
                 .font(.system(size: 11))
                 .foregroundStyle(.red)
-                .help("Capturing")
+                .tooltip("Capturing")
         } else if transport.droppedAudio {
             Text("Some audio was missed while capturing")
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .help("Some audio was missed while capturing")
+                .tooltip("Some audio was missed while capturing")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
         }

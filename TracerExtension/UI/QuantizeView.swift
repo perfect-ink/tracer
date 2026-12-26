@@ -29,14 +29,14 @@ struct QuantizeView: View {
         } controls: {
             VoltaSegmentedControl("Grid", options: TracerEditor.quantizeDivisions.map { VoltaOption("1/\($0)", value: $0) },
                                   selection: $division)
-                .help("Grid size at the host tempo. Command-drag a note to snap it to this grid too.")
+                .tooltip("Grid size at the host tempo. Command-drag a note to snap it to this grid too.")
             VoltaKnob("Amount", spec: Self.amountSpec, value: $amount)
-                .help("How far each start moves towards its grid line")
+                .tooltip("How far each start moves towards its grid line")
             Toggle("Keep note lengths", isOn: $keepLength)
                 .toggleStyle(.voltaSwitch)
                 .font(.system(size: 12))
                 .fixedSize()
-                .help("Move each note's end with its start. Off keeps the ends and stretches the notes.")
+                .tooltip("Move each note's end with its start. Off keeps the ends and stretches the notes.")
         }
     }
 }

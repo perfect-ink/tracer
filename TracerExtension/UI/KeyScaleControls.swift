@@ -34,7 +34,7 @@ struct KeyScaleControls: View {
                         selection: indexBinding(key))
                 .frame(width: 72)
                 .disabled(isAuto)
-                .help(isAuto ? "Auto works the key out from the singing" : "")
+                .tooltip(isAuto ? "Auto works the key out from the singing" : "")
             VoltaSelect("Scale", options: LiveScaleNames.scales.enumerated().map { VoltaOption($1, value: $0) },
                         selection: indexBinding(scale))
                 .frame(width: 160)
@@ -42,7 +42,7 @@ struct KeyScaleControls: View {
             if !editor.notes.isEmpty {
                 Button("Detect") { detectKey() }
                     .fixedSize()
-                    .help("Set the key and scale from the traced notes")
+                    .tooltip("Set the key and scale from the traced notes")
             }
         }
     }
@@ -109,7 +109,7 @@ private struct KeyNameText: View {
                     .foregroundStyle(palette.secondary)
                     .textSelection(.enabled)
                     .lineLimit(1)
-                    .help(text)
+                    .tooltip(text)
             }
         }
         .onReceive(Publishers.MergeMany(Self.noteParams(of: scaleNotes).map { $0.objectWillChange })) { _ in
@@ -164,7 +164,7 @@ struct ScaleNoteRow: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Scale notes")
-        .help("Click notes to choose your own: Tracer names the key they make")
+        .tooltip("Click notes to choose your own: Tracer names the key they make")
     }
 
     private func toggle(_ pitchClass: Int, presetMask: UInt16?) {
@@ -212,6 +212,6 @@ private struct ScaleNoteButton: View {
         .animation(VoltaDesign.animation, value: hovering)
         .accessibilityLabel(title)
         .accessibilityAddTraits(isOn ? .isSelected : [])
-        .help(isOn ? "\(title) is in the scale" : "\(title) is left out")
+        .tooltip(isOn ? "\(title) is in the scale" : "\(title) is left out")
     }
 }

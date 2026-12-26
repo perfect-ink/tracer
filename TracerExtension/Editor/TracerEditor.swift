@@ -67,6 +67,10 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     /// Whether the pass being recorded keeps existing notes. Turning the
     /// switch while capturing starts a new pass from there.
     private var passKeepsNotes = true
+    /// Where the capture under way began: its pass's start, or the first
+    /// pass's when Keep Notes was switched along the way.
+    private(set) var captureStart = 0.0
+    private var lastPassEnd: Double?
     /// Where deleted notes were sung. They stay deleted when that stretch is
     /// captured again, and their audio stays so undo can bring them back.
     private var deletedRegions: [RecordedRegion] = []
@@ -219,7 +223,10 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         switch EventKind(rawValue: event.kind) {
         case .segmentStart:
             liveRegion = nil
-            passKeepsNotes = event.value >= 0.5
+            let keeps = event.value >= 0.5
+            let continues = keeps != passKeepsNotes && lastPassEnd.map { abs($0 - event.time) < 0.01 } ?? false
+            if !continues { captureStart = event.time }
+            passKeepsNotes = keeps
             passNumber += 1
             // New audio replaces what older note lists pointed at.
             if !passKeepsNotes { clearHistory() }
@@ -236,6 +243,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
             if passKeepsNotes, let sung { compare(sung, sungIn: region) }
             regions = RecordedRegion.merged(regions + [region])
             liveRegion = nil
+            lastPassEnd = event.time
             openNotes = [:]
             let ids = segmentNotes
             segmentNotes = []

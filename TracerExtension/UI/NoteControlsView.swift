@@ -21,7 +21,7 @@ struct NoteControlsView: View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
                 CharacterMenu(current: characterName, offersNone: true) { editor.apply($0?.correction ?? .asSung) }
-                    .help(editor.selection.isEmpty
+                    .tooltip(editor.selection.isEmpty
                           ? "Set the knobs beside it for every note, and for notes you capture later"
                           : "Set the knobs beside it for the selected notes")
                 noteName
@@ -54,7 +54,7 @@ struct NoteControlsView: View {
                 if editor.selectionHasDrawing {
                     Button("Reset Drawn Pitch") { editor.resetDrawnPitch() }
                         .buttonStyle(.voltaLink)
-                        .help("Put the selected notes back on their traced pitch")
+                        .tooltip("Put the selected notes back on their traced pitch")
                 } else if editor.selection.count == 1, let other = first.otherOctave, other != 0 {
                     octaveChoice(of: first, other: other)
                 } else {
@@ -82,11 +82,11 @@ struct NoteControlsView: View {
             Text("Sung")
             Button(TracedNote.name(of: note.sungNote)) { editor.confirmHeardOctave() }
                 .buttonStyle(.voltaLink)
-                .help("Tracer heard it right: take the mark off")
+                .tooltip("Tracer heard it right: take the mark off")
             Text("or")
             Button("\(TracedNote.name(of: note.sungNote + Int(other)))?") { editor.moveHeardOctave(bySemitones: other) }
                 .buttonStyle(.voltaLink)
-                .help("It was sung in this octave. You hear it at the same pitch")
+                .tooltip("It was sung in this octave. You hear it at the same pitch")
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
@@ -100,7 +100,7 @@ struct NoteControlsView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.voltaHover)
-        .help(help)
+        .tooltip(help)
         .accessibilityLabel(help)
     }
 

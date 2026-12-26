@@ -35,7 +35,7 @@ struct CharacterMenu: View {
     private func item(_ name: String, help: String, character: LiveCharacter?) -> some View {
         // A toggle in a menu gets a checkmark when it's on.
         Toggle(name, isOn: Binding(get: { current == name }, set: { _ in choose(character) }))
-            .help(help)
+            .help(help)  // in a real menu, which shows its own
     }
 }
 
@@ -53,6 +53,6 @@ struct LiveCharacterMenu: View {
             humanize.value = character.humanize
             formant.value = character.formant
         }
-        .help("Set Retune Speed, Humanize and Formant to a starting point")
+        .tooltip("Set Retune Speed, Humanize and Formant to a starting point")
     }
 }

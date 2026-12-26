@@ -130,7 +130,7 @@ struct ResizeCorner: View {
             }
             .overlay { ResizeCornerMouse(sizer: sizer, isHovering: $isHovering) }
             .frame(width: Self.side, height: Self.side)
-            .help("Drag to resize, double-click to reset")
+            .tooltip("Drag to resize, double-click to reset")
             .accessibilityElement()
             .accessibilityLabel("Window size")
             .accessibilityValue("\(Int(sizer.size.width)) by \(Int(sizer.size.height))")

@@ -92,7 +92,7 @@ struct NoteDetectionView: View {
                                               selection: $shownGroup)
                         // As tall as the taller group, so switching doesn't move the roll.
                         ZStack(alignment: .topLeading) {
-                            knobs(.parameters).hidden()
+                            knobs(.parameters).hidden().tooltipsDisabled()
                             knobs(shownGroup)
                         }
                     }
@@ -110,24 +110,24 @@ struct NoteDetectionView: View {
             switch group {
             case .parameters:
                 knob(global.minimumNote)
-                    .help("Notes shorter than this are left out")
+                    .tooltip("Notes shorter than this are left out")
                 knob(global.noteSplit)
-                    .help("How readily a change of pitch starts a new note. Turn it down for fewer, longer notes, or up to catch quick ones")
+                    .tooltip("How readily a change of pitch starts a new note. Turn it down for fewer, longer notes, or up to catch quick ones")
                 knob(global.joinGaps)
-                    .help("Joins two notes at the same pitch when the gap between them is no longer than this. 0 is off")
+                    .tooltip("Joins two notes at the same pitch when the gap between them is no longer than this. 0 is off")
                 knob(global.sensitivity)
-                    .help("How sure the detector must be before it calls something a note. Higher ignores breaths and noise")
+                    .tooltip("How sure the detector must be before it calls something a note. Higher ignores breaths and noise")
                 NoteRangeKnob(param: global.lowestNote, onEdit: editor.noteDetectionChanged)
-                    .help("The singer's lowest note. Lower pitches are ignored, which stops octave mistakes")
+                    .tooltip("The singer's lowest note. Lower pitches are ignored, which stops octave mistakes")
                 NoteRangeKnob(param: global.highestNote, onEdit: editor.noteDetectionChanged)
-                    .help("The singer's highest note. Higher pitches are ignored")
+                    .tooltip("The singer's highest note. Higher pitches are ignored")
             case .input:
                 knob(global.gateThreshold)
-                    .help("Quieter than this is treated as silence")
+                    .tooltip("Quieter than this is treated as silence")
                 knob(global.inputLowCut)
-                    .help("Removes rumble and hum below this, which can be heard as low notes")
+                    .tooltip("Removes rumble and hum below this, which can be heard as low notes")
                 knob(global.inputHighCut)
-                    .help("Removes hiss and sibilance above this")
+                    .tooltip("Removes hiss and sibilance above this")
             }
         }
     }
@@ -194,6 +194,6 @@ private struct InputLevelMeter: View {
             .accessibilityElement()
             .accessibilityLabel("Input level")
             .accessibilityValue(levelDb <= -119 ? "Silent" : String(format: "%.0f dB", levelDb))
-            .help("The level the detector hears")
+            .tooltip("The level the detector hears")
     }
 }

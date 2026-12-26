@@ -39,7 +39,7 @@ struct LiveControlsView: View {
                                                        set: { midiFallback.value = AUValue($0) }))
                             .frame(width: 120)
                     }
-                    .help("A key held on Tracer's MIDI input sets the note to sing; this is what happens when none is held")
+                    .tooltip("A key held on Tracer's MIDI input sets the note to sing; this is what happens when none is held")
                 }
             }
             ParameterKnob(param: live.retuneSpeed)

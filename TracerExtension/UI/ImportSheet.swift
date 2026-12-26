@@ -58,24 +58,24 @@ struct ImportSheet: View {
                     VoltaOption("Song Start", value: false),
                     VoltaOption("Playhead", value: true),
                 ], selection: $atPlayhead)
-                .help("Where the file starts on the timeline")
+                .tooltip("Where the file starts on the timeline")
                 VoltaSegmentedControl("Existing notes", options: [
                     VoltaOption("Replace", value: false),
                     VoltaOption("Add", value: true),
                 ], selection: $addToExisting)
-                .help("Replace the notes already sung over the same stretch, or keep them")
+                .tooltip("Replace the notes already sung over the same stretch, or keep them")
             }
             HStack(spacing: 16) {
                 VoltaKnob("Low Cut", spec: Self.lowCutSpec, value: $lowCut)
-                    .help("Removes rumble and hum below this. All the way left is off.")
+                    .tooltip("Removes rumble and hum below this. All the way left is off.")
                 VoltaKnob("High Cut", spec: Self.highCutSpec, value: $highCut)
-                    .help("Removes hiss and sibilance above this. All the way right is off.")
+                    .tooltip("Removes hiss and sibilance above this. All the way right is off.")
                 VoltaKnob("Gate", spec: Self.gateSpec, value: $gate)
-                    .help("Quieter sounds than this are ignored")
+                    .tooltip("Quieter sounds than this are ignored")
                 VoltaKnob("Legato", spec: Self.legatoSpec, value: $legato)
-                    .help("Joins notes separated by gaps up to this long. 0 is off.")
+                    .tooltip("Joins notes separated by gaps up to this long. 0 is off.")
                 VoltaKnob("Min Length", spec: Self.minimumSpec, value: $minimumNote)
-                    .help("Shorter notes are dropped")
+                    .tooltip("Shorter notes are dropped")
             }
             HStack(spacing: 8) {
                 Text("Notes from")
@@ -88,12 +88,12 @@ struct ImportSheet: View {
                     .foregroundStyle(.secondary)
                 VoltaSelect("Highest note", options: Self.noteOptions, selection: $highestNote)
                     .frame(width: 76)
-                    .help("Pitches outside this range, such as breaths and squeaks, are ignored")
+                    .tooltip("Pitches outside this range, such as breaths and squeaks, are ignored")
             }
             Toggle("Notes only, without keeping the audio", isOn: $notesOnly)
                 .toggleStyle(.voltaSwitch)
                 .font(.system(size: 12))
-                .help("For a MIDI export: the notes are traced but the audio isn't stored, which keeps the project small")
+                .tooltip("For a MIDI export: the notes are traced but the audio isn't stored, which keeps the project small")
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel)

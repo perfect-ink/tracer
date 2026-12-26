@@ -108,13 +108,6 @@ public class AudioUnitViewController: AUViewController, AUAudioUnitFactory {
         }
     }
 
-    public override func viewDidAppear() {
-        super.viewDidAppear()
-        // The extension's own process is never the active app, so without this
-        // tooltips don't show inside a host.
-        view.window?.allowsToolTipsWhenApplicationIsInactive = true
-    }
-
     public override func viewDidLayout() {
         super.viewDidLayout()
         windowSizer.windowChanged(to: view.bounds.size)
