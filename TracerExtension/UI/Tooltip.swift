@@ -116,11 +116,15 @@ private final class TooltipTrackingView: NSView {
     var text = ""
     weak var center: TooltipCenter?
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        guard trackingAreas.isEmpty else { return }  // .inVisibleRect follows the view's size
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        // Not in updateTrackingAreas(), which the plugin's window doesn't call.
+        // .inVisibleRect follows the view's size.
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func mouseEntered(with event: NSEvent) { center?.entered(self) }
     override func mouseExited(with event: NSEvent) { center?.exited(self) }
