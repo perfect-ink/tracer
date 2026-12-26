@@ -38,6 +38,8 @@ struct TracedNote: Identifiable, Codable, Equatable {
     /// The octave this note might be in instead, 12 or -12 semitones away, or
     /// 0 when it's clear or has been settled. Nil until it's been checked.
     var otherOctave: Double?
+    /// Whether the person said the octave is right.
+    var isOctaveConfirmed = false
 
     /// Mirrors kUndrawn in EditModel.hpp.
     static let undrawn: Float = -1000
@@ -75,6 +77,7 @@ struct TracedNote: Identifiable, Codable, Equatable {
         isHandCut = try container.decodeIfPresent(Bool.self, forKey: .isHandCut) ?? false
         octaveOffset = try container.decodeIfPresent(Double.self, forKey: .octaveOffset) ?? 0
         otherOctave = try container.decodeIfPresent(Double.self, forKey: .otherOctave)
+        isOctaveConfirmed = try container.decodeIfPresent(Bool.self, forKey: .isOctaveConfirmed) ?? false
     }
 
     /// A traced note that hasn't been edited.
@@ -92,6 +95,14 @@ struct TracedNote: Identifiable, Codable, Equatable {
 
     /// Whether it might have been heard in the wrong octave.
     var isDoubtful: Bool { (otherOctave ?? 0) != 0 }
+
+    /// The note with its octave settled as the one it was heard in.
+    var withOctaveConfirmed: TracedNote {
+        var note = self
+        note.otherOctave = 0
+        note.isOctaveConfirmed = true
+        return note
+    }
 
     /// Puts right the octave it was heard in. The sound stays as it is: what
     /// was sung moves, and where the note plays moves with it.

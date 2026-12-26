@@ -403,15 +403,13 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
 
     /*
      Keep Notes leaves the notes that are there alone, but a pass that sings
-     them again can still say which octave a doubtful one is in (see
-     OctaveVotes.swift). Traces the pass off the main thread and settles what it can.
+     them again can still say which octave they're in (see OctaveVotes.swift).
+     Traces the pass off the main thread and compares the two.
      */
     private func compare(_ run: PassRun, sungIn region: RecordedRegion) {
         guard let audioUnit else { return }
-        let doubtful = notes.contains {
-            $0.isDoubtful && $0.isWhereTraced && $0.sourceStart < region.end && $0.sourceEnd > region.start
-        }
-        guard doubtful else { return }
+        guard notes.contains(where: { $0.sourceStart < region.end && $0.sourceEnd > region.start && !segmentNotes.contains($0.id) })
+        else { return }
         let sampleRate = audioUnit.kernel.sampleRate()
         let hop = Int64(audioUnit.kernel.hopSize())
         let first = (run.start + hop - 1) / hop * hop
@@ -893,12 +891,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     func confirmHeardOctave() {
         guard !selection.isEmpty else { return }
         checkpoint()
-        notes = notes.map { note in
-            guard selection.contains(note.id) else { return note }
-            var confirmed = note
-            confirmed.otherOctave = 0
-            return confirmed
-        }
+        notes = notes.map { selection.contains($0.id) ? $0.withOctaveConfirmed : $0 }
     }
 
     func deleteSelected() {

@@ -119,17 +119,34 @@ struct EditStateTests {
         func count(_ pass: [TracedNote], isNew: Bool = true) -> OctaveVotes.Verdict? {
             votes.count(pass, for: [note], isNew: { _ in isNew })[note.id]
         }
-        check(count([doubtful(1.05, 2.05, 58, 0)]) == .otherOctave, "a clear pass in the other octave settles it")
-        check(count([doubtful(1.05, 1.95, 70.4, 0)]) == .right, "a clear pass in the same octave settles it")
-        check(count([doubtful(1, 2, 58, 12)]) == nil, "an unclear pass isn't enough")
-        check(count([doubtful(1, 2, 70, -12)]) == nil, "one each way cancels out")
-        check(count([doubtful(1, 2, 58, 12)]) == nil && count([doubtful(1, 2, 58, 12)]) == .otherOctave, "two unclear ones agreeing are")
-        check(count([doubtful(1, 2, 58, 0)], isNew: false) == nil, "the same recording played again says nothing")
-        check(count([doubtful(1, 2, 65, 0)]) == nil && count([doubtful(1.7, 3, 58, 0)]) == nil, "nor does another tune or time")
+        let low = [doubtful(1.05, 2.05, 58, 0)], same = [doubtful(1.05, 1.95, 70.4, 0)]
+        check(count(low) == nil && count(low) == .otherOctave, "two clear passes in the other octave settle it")
+        votes = OctaveVotes()
+        check(count(same) == nil && count(same) == .right, "two clear passes in the same octave settle it")
+        votes = OctaveVotes()
+        check(count(low) == nil && count([doubtful(1, 2, 58, 12)]) == nil, "an unclear pass counts half")
+        check(count([doubtful(1, 2, 58, 12)]) == .otherOctave, "so two of them count as one")
+        votes = OctaveVotes()
+        check(count(low) == nil && count(same) == nil && count(low) == nil, "passes that disagree cancel out")
+        votes = OctaveVotes()
+        for _ in 0..<5 { check(count(low, isNew: false) == nil, "the same recording played again says nothing") }
+        for _ in 0..<5 { check(count([doubtful(1, 2, 65, 0), doubtful(2.7, 3, 58, 0)]) == nil, "nor does another tune") }
+
+        let clear = doubtful(1, 2, 70, 0)
+        func countClear(_ note: TracedNote, _ pass: [TracedNote]) -> OctaveVotes.Verdict? {
+            votes.count(pass, for: [note], isNew: { _ in true })[note.id]
+        }
+        check(countClear(clear, low) == nil && countClear(clear, low) == .doubtful(-12), "a clear note is marked when two passes disagree")
+        var marked = clear
+        marked.otherOctave = -12
+        for _ in 0..<5 { check(countClear(marked, low) == nil, "and never moved") }
+        votes = OctaveVotes()
+        for _ in 0..<5 { check(countClear(clear.withOctaveConfirmed, low) == nil, "one the person confirmed stays") }
         let fixed = [note, traced(3, 4, 60)].settlingOctaves([note.id: .otherOctave])
         check(fixed[0].center == 58 && fixed[1].center == 60, "only the settled note moves")
         let moved = note.moved(by: 0.2, semitones: 0)
         check([moved].settlingOctaves([note.id: .otherOctave]) == [moved], "an edited note is left alone")
+        check([clear].settlingOctaves([clear.id: .doubtful(12)]).map(\.otherOctave) == [12], "marking a note changes nothing else")
     }
 
     static func testSameRecording() {

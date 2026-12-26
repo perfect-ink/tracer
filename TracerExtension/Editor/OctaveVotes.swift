@@ -1,40 +1,56 @@
 import Foundation
 
 /*
- Settles notes that might be an octave off from what later passes over the
- same stretch heard, as when a part loops while Capture keeps the notes that
- are there. A pass that's sure of its note counts double. Two votes more for
- one octave than for the other settle it.
+ Compares notes with what later passes over the same stretch heard, as when a
+ part loops while Capture keeps the notes that are there. A doubtful note is
+ settled once the passes agree on its octave. One Tracer was sure of only
+ gets marked when they disagree, never moved: the singer may have meant to
+ sing it an octave away.
  */
 struct OctaveVotes {
-    /// For each doubtful note, votes for the octave it's in less votes for the other one.
+    /// For each note, votes for the octave it's in less votes for the other one.
     private var tally: [UUID: Int] = [:]
-    private static let needed = 2
+    /// Notes these votes marked, which are the person's to settle.
+    private var marked: Set<UUID> = []
 
-    enum Verdict { case right, otherOctave }
+    /// What a pass that's sure of its note counts for; one that isn't counts half.
+    private static let sure = 2
+    /// Two sure passes settle a doubtful note.
+    private static let settling = 4
+    /// Two sure passes mark a clear note, whose own trace counts for one the other way.
+    private static let marking = 2
 
-    /// Counts what one pass heard, and returns the notes that settles.
+    enum Verdict: Equatable {
+        case right
+        case otherOctave
+        /// It might be this many semitones away instead.
+        case doubtful(Double)
+    }
+
+    /// Counts what one pass heard, and returns the notes that changes.
     /// `isNew` says whether a stretch was sung again rather than the same recording played again.
     mutating func count(_ pass: [TracedNote], for notes: [TracedNote], isNew: (TracedNote) -> Bool) -> [UUID: Verdict] {
-        var settled: [UUID: Verdict] = [:]
-        for note in notes where note.isDoubtful {
+        var verdicts: [UUID: Verdict] = [:]
+        for note in notes where !note.isOctaveConfirmed && !marked.contains(note.id) {
             guard let again = Self.counterpart(of: note, in: pass) else { continue }
             let distance = again.center - note.center
-            let votes = again.isDoubtful ? 1 : 2
-            let change: Int
-            if abs(distance) < 1 {
-                change = votes
-            } else if abs(distance - (note.otherOctave ?? 0)) < 1 {
-                change = -votes
-            } else {
-                continue  // something else was sung
+            let isSame = abs(distance) < 1
+            let isOther = note.isDoubtful ? abs(distance - (note.otherOctave ?? 0)) < 1 : abs(abs(distance) - 12) < 1
+            // Otherwise something else was sung.
+            guard isSame || isOther, isNew(note) else { continue }
+            let votes = again.isDoubtful ? Self.sure / 2 : Self.sure
+            let before = tally[note.id] ?? (note.isDoubtful ? 0 : Self.sure)
+            let now = min(Self.settling, before + (isSame ? votes : -votes))
+            tally[note.id] = now
+            if !note.isDoubtful {
+                guard now <= -Self.marking else { continue }
+                marked.insert(note.id)
+                verdicts[note.id] = .doubtful(distance > 0 ? 12 : -12)
+            } else if abs(now) >= Self.settling {
+                verdicts[note.id] = now > 0 ? .right : .otherOctave
             }
-            guard isNew(note) else { continue }
-            let sum = (tally[note.id] ?? 0) + change
-            tally[note.id] = abs(sum) < Self.needed ? sum : nil
-            if abs(sum) >= Self.needed { settled[note.id] = sum > 0 ? .right : .otherOctave }
         }
-        return settled
+        return verdicts
     }
 
     /// The note of `others` sung over at least half of `note`.
@@ -88,13 +104,16 @@ extension Array where Element == TracedNote {
         }
     }
 
-    /// These notes with the octaves that were settled.
+    /// These notes with what the votes decided. Edited ones are left alone.
     func settlingOctaves(_ verdicts: [UUID: OctaveVotes.Verdict]) -> [TracedNote] {
         map { note in
-            guard let verdict = verdicts[note.id], note.isDoubtful, note.isWhereTraced else { return note }
-            if verdict == .otherOctave { return note.heardOctave(movedBy: note.otherOctave ?? 0) }
+            guard let verdict = verdicts[note.id], note.isWhereTraced, !note.isOctaveConfirmed else { return note }
             var settled = note
-            settled.otherOctave = 0
+            switch verdict {
+            case .right: settled.otherOctave = 0
+            case .otherOctave: settled = note.heardOctave(movedBy: note.otherOctave ?? 0)
+            case .doubtful(let other): settled.otherOctave = other
+            }
             return settled
         }
     }
