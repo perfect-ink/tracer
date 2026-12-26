@@ -311,7 +311,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         guard let (first, samples) = capturedAudio(in: region) else { return }
         let liveNotes = notes.filter { ids.contains($0.id) }
 
-        let options = traceOptions()
+        let options = traceOptions(for: region)
         let pass = passNumber
         let recording = recordingNumber
         pendingTraces[pass] = region
@@ -356,20 +356,22 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
     private func findNotesAgain() {
         detectionChanged = false
         guard let audioUnit else { return }
-        let takes = regions.compactMap { capturedAudio(in: $0) }
+        let takes = regions.compactMap { region in
+            capturedAudio(in: region).map { (first: $0.first, samples: $0.samples, options: traceOptions(for: region)) }
+        }
         guard !takes.isEmpty else {
             findingSince = nil
             return
         }
         let sampleRate = audioUnit.kernel.sampleRate()
-        let options = traceOptions()
+        let shortest = max(0.12, traceOptions().minimumNoteSeconds)
         let pass = passNumber
         let recording = recordingNumber
         isSearching = true
         if findingSince == nil { findingSince = CACurrentMediaTime() }
         Task { @MainActor [weak self] in
-            let traced = await Task.detached(priority: .userInitiated) { [options] in
-                takes.map { AudioImport.trace($0.samples, sampleRate: sampleRate, startSample: $0.first, options: options) }
+            let traced = await Task.detached(priority: .userInitiated) {
+                takes.map { AudioImport.trace($0.samples, sampleRate: sampleRate, startSample: $0.first, options: $0.options) }
             }.value
             guard let self else { return }
             self.isSearching = false
@@ -380,7 +382,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
                 self.detectionChanged = true  // more was captured meanwhile
                 return
             }
-            self.replaceUneditedNotes(with: traced, shortest: max(0.12, options.minimumNoteSeconds))
+            self.replaceUneditedNotes(with: traced, shortest: shortest)
         }
     }
 
@@ -408,7 +410,14 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         selection.formIntersection(ids)
     }
 
-    /// The live tracer's settings, for tracing captured audio again.
+    /// The live tracer's settings, for tracing the audio captured in `region`
+    /// again. The notes around it help tell a pitch from its octave.
+    private func traceOptions(for region: RecordedRegion) -> TraceOptions {
+        var options = traceOptions()
+        options.nearbyPitch = notes.pitchNear(region)
+        return options
+    }
+
     private func traceOptions() -> TraceOptions {
         var options = TraceOptions()
         guard let audioUnit else { return options }
@@ -450,7 +459,7 @@ final class TracerEditor: ObservableObject, @unchecked Sendable {
         guard count > hop else { return }
         var samples = [Float](repeating: 0, count: Int(count))
         audioUnit.kernel.copyAudio(first, &samples, count)
-        let options = traceOptions()
+        let options = traceOptions(for: RecordedRegion(start: windowStart, end: windowEnd))
         gapFillRunning = true
         Task { @MainActor [weak self] in
             let take = await Task.detached(priority: .utility) { [options] in

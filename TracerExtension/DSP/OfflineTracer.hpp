@@ -24,6 +24,7 @@ struct TraceOptions {
     double minimumNoteSeconds = 0.0;  // shorter notes are dropped
     double noteSplit = 0.5;      // see pitchtrack::Options
     double joinGapSeconds = 0.0;
+    double nearbyPitch = 0.0;
 };
 
 /*
@@ -70,6 +71,7 @@ public:
         trackOptions.highestNote = options.highestNote;
         trackOptions.noteSplit = options.noteSplit;
         trackOptions.joinGapSeconds = options.joinGapSeconds;
+        trackOptions.nearbyPitch = options.nearbyPitch;
         pitchtrack::Tracker tracker;
         tracker.analyze(filtered.data(), count, sampleRate, hop, trackOptions);
         mCurve = tracker.pitch();

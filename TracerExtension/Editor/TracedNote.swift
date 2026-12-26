@@ -319,6 +319,17 @@ extension Array where Element == TracedNote {
         RecordedRegion.merged(map { RecordedRegion(start: $0.sourceStart - padding, end: $0.sourceEnd + padding) })
     }
 
+    /// The middle of the pitches sung outside `region` but within 8 seconds
+    /// of it, as MIDI, or 0 with fewer than three notes to go by.
+    func pitchNear(_ region: RecordedRegion) -> Double {
+        let nearby = filter { note in
+            (note.sourceEnd <= region.start && note.sourceEnd > region.start - 8)
+                || (note.sourceStart >= region.end && note.sourceStart < region.end + 8)
+        }
+        guard nearby.count >= 3 else { return 0 }
+        return nearby.map(\.center).sorted()[nearby.count / 2]
+    }
+
     /// The part of this newly traced note that isn't `taken` by notes already
     /// there. Traces of the same singing differ by a few milliseconds, so a
     /// note is new if hardly any of it is taken; otherwise only a part sung

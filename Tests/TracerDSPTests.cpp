@@ -520,6 +520,47 @@ void testSlidesArentNotes() {
     check(right, "scoops and falls belong to their notes, and a quick held note still counts");
 }
 
+// Notes whose sound fits two octaves go where the singing around them is. A
+// real octave leap, which only fits one, stays.
+void testSettledOctaves() {
+    struct Sung { double start, end, pitch, odd; };  // odd: level of the odd harmonics
+    const auto found = [](const std::vector<Sung>& sung, double nearbyPitch) {
+        std::vector<float> samples((size_t)((sung.back().end + 0.3) * kRate), 0.0f);
+        for (const Sung& note : sung) {
+            double phase = 0.0;
+            for (auto i = (size_t)(note.start * kRate); i < (size_t)(note.end * kRate); ++i) {
+                const double t = (double)i / kRate;
+                phase += 2.0 * M_PI * midiToHz(note.pitch) / kRate;
+                const double level = 0.2 * std::min({1.0, (t - note.start) / 0.02, (note.end - t) / 0.02});
+                for (int h = 1; h <= 8; ++h) {
+                    samples[i] += (float)(level * (h % 2 ? note.odd : 1.0) / h * std::sin(h * phase));
+                }
+            }
+        }
+        OfflineTracer tracer;
+        TraceOptions options;
+        options.nearbyPitch = nearbyPitch;
+        tracer.trace(samples.data(), (int64_t)samples.size(), kRate, 0, options);
+        std::vector<TraceEvent> events;
+        for (int32_t i = 0; i < tracer.eventCount(); ++i) {
+            events.push_back(tracer.eventAt(i));
+        }
+        std::vector<long> pitches;
+        for (const synthvocal::FoundNote& note : synthvocal::notesIn(events)) {
+            pitches.push_back(std::lround(note.pitch));
+        }
+        return pitches;
+    };
+    const std::vector<Sung> thin = {{0.2, 0.6, 57, 1.0}, {0.7, 1.1, 59, 1.0}, {1.2, 1.6, 60, 0.08}, {1.7, 2.1, 62, 1.0}, {2.2, 2.6, 59, 1.0}};
+    check(found(thin, 0.0) == std::vector<long>{57, 59, 60, 62, 59}, "a thin note isn't heard an octave high");
+    std::vector<Sung> leap = thin;
+    leap[2] = {1.2, 1.6, 72, 1.0};
+    check(found(leap, 0.0) == std::vector<long>{57, 59, 72, 62, 59}, "a real octave leap stays");
+    const std::vector<Sung> alone = {{0.2, 0.8, 60, 0.08}};
+    check(found(alone, 59.0) == std::vector<long>{60}, "a short take goes by the notes around it");
+    check(found({{0.2, 0.8, 72, 1.0}}, 59.0) == std::vector<long>{72}, "unless it's clearly somewhere else");
+}
+
 // A quick legato run: 32 notes of 95 to 115 ms with 30 ms slides between them.
 void testFastRuns() {
     const std::array<int, 16> steps = {60, 62, 64, 65, 67, 65, 64, 62, 60, 64, 67, 64, 69, 67, 62, 64};
@@ -1345,6 +1386,7 @@ int main() {
     testDriftingNoteStaysWhole();
     testSlidesArentNotes();
     testFastRuns();
+    testSettledOctaves();
     testRendererTimeStretch();
     testRendererPassThrough();
     testRendererVibratoAndTransition();

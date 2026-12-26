@@ -34,7 +34,9 @@
  4. Unpitched sound stays unvoiced: quiet hops, weakly periodic hops (by the
     Sensitivity setting) and noisy hops with many zero crossings, such as
     breaths and "s", all cost more as pitched.
- 5. Vibrato, scoops and falls don't make extra notes. A second cheapest-path
+ 5. A stretch that could as well be an octave higher or lower goes where the
+    singing around it is (settleOctaves).
+ 6. Vibrato, scoops and falls don't make extra notes. A second cheapest-path
     search cuts the pitch line into held notes and the slides between them
     (splitOnPitch). A fragment under 70 ms joins its neighbour, and so do
     two pieces less than 0.75 semitones apart. A note's pitch is the median
@@ -54,6 +56,7 @@ struct Options {
     int highestNote = 127;
     double noteSplit = 0.5;    // 0...1: how readily a change of pitch starts a new note
     double joinGapSeconds = 0.0;  // notes at one pitch this close together are one note; 0 = off
+    double nearbyPitch = 0.0;     // about where the singing around this audio sits (MIDI); 0 = not known
 };
 
 struct Note {
@@ -91,6 +94,18 @@ public:
     static constexpr double kRestFreeWobble = 0.2;
     static constexpr double kNewNoteCost = 5.0;
     static constexpr double kShortestNote = 0.07; // seconds
+    // Settling octaves; see settleOctaves().
+    static constexpr double kPieceJump = 6.0;       // semitones from one hop to the next that end a piece
+    static constexpr double kOctaveNearby = 4.0;    // seconds either side that count as nearby
+    static constexpr double kSureOctave = 3.0;      // the cost of an octave the sound doesn't point to
+    static constexpr double kDoubtfulOctave = 0.5;  // the cost of keeping one the sound does speak against
+    static constexpr double kMostDoubt = 2.5;
+    static constexpr double kEvenDip = 0.005;       // dips under this are as good as each other
+    static constexpr double kHighestDip = 0.2;      // an octave up has to repeat at least this well
+    static constexpr double kFreeLeap = 7.0;        // semitones between pieces that cost nothing
+    static constexpr double kFreeDistance = 8.0;    // and from the singing nearby
+    static constexpr double kLeapCost = 2.0;        // per octave past that, less after a rest
+    static constexpr double kDistanceCost = 1.5;
     static constexpr double kJoinedPitch = 0.75;  // closer than this, in semitones, Join Gaps calls one pitch
     static constexpr double kNoisyCrossings = 0.3;  // zero crossings per sample at the analysis rate
     static constexpr double kClearlyPitched = 0.15; // a dip this deep is a voice, however bright the vowel
@@ -151,6 +166,8 @@ public:
             const int others = longListen.candidates(window.data(), alsoFound, 16);
             n = combine(found, n, alsoFound, others, 16, lowestShort);
             // Keep the most periodic few, then put them back in period order.
+            std::array<PitchCandidate, 16> heard;
+            std::copy(found, found + n, heard.begin());
             // A multiple of the period dips as deep as the period itself, so
             // among equals the shorter period wins.
             for (int i = 0; i < n; ++i) {
@@ -175,6 +192,9 @@ public:
                 }
                 h.pitch[(size_t)h.count] = pitch;
                 h.cost[(size_t)h.count] = cost;
+                h.dip[(size_t)h.count] = std::find_if(heard.begin(), heard.begin() + n, [&](const PitchCandidate& c) {
+                    return c.frequencyHz == found[i].frequencyHz;
+                })->dip;
                 ++h.count;
             }
         }
@@ -194,6 +214,7 @@ public:
             viterbi(hops, low, high);
         }
         foldShortOctaves();
+        settleOctaves(hops, options.nearbyPitch);
     }
 
     /*
@@ -243,6 +264,7 @@ private:
     struct Hop {
         std::array<double, kMaxCandidates> pitch{};
         std::array<double, kMaxCandidates> cost{};
+        std::array<double, kMaxCandidates> dip{};  // how badly the period repeats
         int count = 0;
         float levelDb = -120.0f;
         bool noisy = false;
@@ -279,6 +301,136 @@ private:
                 moved = true;
             }
         }
+    }
+
+    /*
+     A thin vowel can put nearly all of its sound in the even harmonics, and
+     then a note reads an octave high; in a raspy voice every other cycle
+     can match best, and it reads an octave low. The sound alone can't always
+     tell, so each unbroken piece of the line may move an octave, by the cheapest way
+     through all of them. It weighs how much better one period repeats than
+     the other against how far the pitch leaps from the pieces before and after
+     and how far it lies from the singing within a few seconds. On a note that
+     really is that high, twice its period repeats no better, so real leaps stay.
+     */
+    void settleOctaves(const std::vector<Hop>& hops, double nearbyPitch) {
+        struct Piece {
+            size_t first, last;
+            double pitch;
+            std::array<double, 3> cost;  // an octave down, as it is, an octave up
+        };
+        std::vector<Piece> pieces;
+        for (size_t s = 0; s < mPitch.size(); ++s) {
+            if (mPitch[s] <= 0.0f) {
+                continue;
+            }
+            const size_t first = s;
+            while (s + 1 < mPitch.size() && mPitch[s + 1] > 0.0f && std::fabs(mPitch[s + 1] - mPitch[s]) < kPieceJump) {
+                ++s;
+            }
+            pieces.push_back({first, s, 0.0, {}});
+        }
+        if (pieces.empty()) {
+            return;
+        }
+        // Twice, because the first round can put right what the second compares with.
+        for (int round = 0; round < 2; ++round) {
+            for (Piece& piece : pieces) {
+                piece.pitch = median({mPitch.begin() + (long)piece.first, mPitch.begin() + (long)piece.last + 1});
+                piece.cost = octaveCosts(hops, piece.first, piece.last);
+                const double around = pitchAround(piece.first, piece.last, nearbyPitch);
+                for (int k = 0; around > 0.0 && k < 3; ++k) {
+                    const double away = std::fabs(piece.pitch + 12.0 * (k - 1) - around);
+                    piece.cost[(size_t)k] += kDistanceCost * std::max(0.0, away - kFreeDistance) / 12.0;
+                }
+            }
+            std::array<double, 3> total = pieces[0].cost;
+            std::vector<std::array<int, 3>> from(pieces.size());
+            for (size_t i = 1; i < pieces.size(); ++i) {
+                const double rest = (double)(pieces[i].first - pieces[i - 1].last - 1) * mHopSeconds;
+                std::array<double, 3> next{};
+                for (int k = 0; k < 3; ++k) {
+                    next[(size_t)k] = std::numeric_limits<double>::infinity();
+                    for (int j = 0; j < 3; ++j) {
+                        const double leap = std::fabs(pieces[i].pitch - pieces[i - 1].pitch + 12.0 * (k - j));
+                        const double cost = total[(size_t)j] + pieces[i].cost[(size_t)k]
+                            + kLeapCost * std::exp(-rest) * std::max(0.0, leap - kFreeLeap) / 12.0;
+                        if (cost < next[(size_t)k]) {
+                            next[(size_t)k] = cost;
+                            from[i][(size_t)k] = j;
+                        }
+                    }
+                }
+                total = next;
+            }
+            bool moved = false;
+            int k = (int)(std::min_element(total.begin(), total.end()) - total.begin());
+            for (size_t i = pieces.size(); i-- > 0;) {
+                for (size_t s = pieces[i].first; k != 1 && s <= pieces[i].last; ++s) {
+                    mPitch[s] += 12.0f * (float)(k - 1);
+                    moved = true;
+                }
+                k = i > 0 ? from[i][(size_t)k] : k;
+            }
+            if (!moved) {
+                return;
+            }
+        }
+    }
+
+    // What the sound says about slots `first` to `last`: the cost of moving them
+    // an octave down, of leaving them, and of moving them up.
+    std::array<double, 3> octaveCosts(const std::vector<Hop>& hops, size_t first, size_t last) const {
+        const double unheard = 0.8;
+        const double never = 1.0e6;
+        const auto count = (double)(last - first + 1);
+        double upDip = 0.0, downIsBetter = 0.0, hereIsBetter = 0.0;  // the last two: than the octave above
+        double heardDown = 0.0, heardUp = 0.0;
+        for (size_t s = first; s <= last; ++s) {
+            const auto dipAt = [&](double pitch) {
+                double dip = unheard;
+                for (size_t i = 0; i < (size_t)hops[s].count; ++i) {
+                    if (std::fabs(hops[s].pitch[i] - pitch) < 0.8) {
+                        dip = std::min(dip, hops[s].dip[i]);
+                    }
+                }
+                return dip;
+            };
+            const double here = dipAt(mPitch[s]), down = dipAt(mPitch[s] - 12.0), up = dipAt(mPitch[s] + 12.0);
+            downIsBetter += std::log((here + kEvenDip) / (down + kEvenDip)) / count;
+            hereIsBetter += std::log((up + kEvenDip) / (here + kEvenDip)) / count;
+            upDip += up / count;
+            heardDown += (down < unheard) / count;
+            heardUp += (up < unheard) / count;
+        }
+        downIsBetter = std::clamp(downIsBetter, 0.0, kMostDoubt);
+        hereIsBetter = std::clamp(hereIsBetter, 0.0, kMostDoubt);
+        std::array<double, 3> cost{never, 0.0, never};
+        if (heardDown > 0.5) {
+            cost[0] = kSureOctave * std::max(0.0, 1.0 - downIsBetter);
+            cost[1] += kDoubtfulOctave * downIsBetter;
+        }
+        if (heardUp > 0.5) {
+            cost[1] += kSureOctave * std::max(0.0, 1.0 - hereIsBetter);
+            cost[2] = kDoubtfulOctave * hereIsBetter + kSureOctave * std::max(0.0, upDip - kHighestDip);
+        }
+        return cost;
+    }
+
+    // The middle of the singing within a few seconds of slots `first` to
+    // `last`, 0 if there's hardly any. A short take leans on `nearbyPitch`.
+    double pitchAround(size_t first, size_t last, double nearbyPitch) const {
+        const auto reach = (size_t)slotsFor(kOctaveNearby);
+        std::vector<float> around;
+        for (size_t s = first - std::min(first, reach); s < std::min(mPitch.size(), last + reach + 1); ++s) {
+            if (mPitch[s] > 0.0f && (s < first || s > last)) {
+                around.push_back(mPitch[s]);
+            }
+        }
+        if (nearbyPitch > 0.0) {
+            around.resize(std::max(around.size(), reach), (float)nearbyPitch);
+        }
+        return around.size() < (size_t)slotsFor(0.1) ? 0.0 : median(std::move(around));
     }
 
     /*

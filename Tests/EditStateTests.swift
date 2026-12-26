@@ -32,6 +32,7 @@ struct EditStateTests {
         testTakeSettingsArentEdits()
         testFilingCapturedNotes()
         testNoteAroundAHoleIsTwoNotes()
+        testPitchNearATake()
         print(failures == 0 ? "Undo history tests passed" : "\(failures) undo history tests failed")
         exit(failures == 0 ? 0 : 1)
     }
@@ -70,6 +71,13 @@ struct EditStateTests {
         past.file(now.notes, from: now)
         check(past.notes.map(\.sourceStart) == [3], "captured notes aren't filed where they're deleted")
         check(past.notes.first?.gainDb == 0, "filed notes get that state's settings")
+    }
+
+    static func testPitchNearATake() {
+        let take = RecordedRegion(start: 10, end: 12)
+        let notes = [traced(1, 1.5, 90), traced(4, 5, 60), traced(7, 8, 62), traced(10.5, 11, 80), traced(13, 14, 64)]
+        check(notes.pitchNear(take) == 62, "the pitch near a take leaves out its own notes and far ones")
+        check(Array(notes.prefix(3)).pitchNear(take) == 0, "two notes aren't enough to go by")
     }
 
     static func testNoteAroundAHoleIsTwoNotes() {
